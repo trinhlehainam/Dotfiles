@@ -50,6 +50,22 @@ describe('project filetype detection', function()
     )
   end)
 
+  it('falls back to native detection for invalid filetype names on open and reload', function()
+    local root = h.mktemp_root(base, 'invalid-filetypes')
+    local settings = h.join(root, '.vscode', 'settings.json')
+    local rules = { ['*.py'] = 'plain text', ['*.lua'] = 'lang_name-2.part' }
+    h.write_json(settings, { ['files.associations'] = rules })
+
+    assert.equals('python', vim.bo[h.edit(h.join(root, 'script.py'))].filetype)
+    local buf = h.edit(h.join(root, 'script.lua'))
+    assert.equals('lang_name-2.part', vim.bo[buf].filetype)
+
+    rules['*.lua'] = 'c++'
+    h.write_json(settings, { ['files.associations'] = rules })
+    h.reload()
+    assert.equals('lua', vim.bo[buf].filetype)
+  end)
+
   it('restores builtin extension detection after removing an association', function()
     local root = h.mktemp_root(base, 'removed-lua-project')
     local settings = h.join(root, '.vscode', 'settings.json')
@@ -167,6 +183,63 @@ describe('project filetype detection', function()
         'character class should match only listed characters'
       )
     end
+  end)
+
+  it('preserves character class globs made entirely of brackets', function()
+    local root = h.mktemp_root(base, 'bracket-glob')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['files.associations'] = { ['[xy]'] = 'lua' },
+    })
+    assert.equals('lua', vim.bo[h.edit(h.join(root, 'x'))].filetype)
+    assert.equals('', vim.bo[h.edit(h.join(root, 'xy'))].filetype)
+  end)
+
+  it('coexists with a later large-file detector throughout filetype detection', function()
+    local root = h.mktemp_root(base, 'catchall')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['files.associations'] = { ['*.lua'] = 'text' },
+    })
+    local large = h.join(root, 'large.lua')
+    vim.filetype.add({
+      pattern = {
+        ['.*'] = function(path)
+          if path == large then
+            return 'bigfile'
+          end
+        end,
+      },
+    })
+    assert.equals('bigfile', vim.bo[h.edit(large)].filetype)
+    local normal = h.edit(h.join(root, 'normal.lua'))
+    assert.equals('text', vim.filetype.match({ buf = normal }))
+    assert.equals('text', vim.bo[normal].filetype)
+  end)
+
+  it('keeps the filetype of a plugin buffer renamed to a matching path', function()
+    local root = h.mktemp_root(base, 'preview')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['files.associations'] = { ['*.preview'] = 'php' },
+    })
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[buf].filetype = 'help'
+    vim.api.nvim_buf_set_name(buf, h.join(root, 'file.preview'))
+    assert.equals('help', vim.bo[buf].filetype)
+  end)
+
+  it('updates filetype and indentation when a buffer moves between projects', function()
+    local from = h.mktemp_root(base, 'from')
+    local to = h.mktemp_root(base, 'to')
+    for root, filetype in pairs({ [from] = 'lua', [to] = 'php' }) do
+      h.write_json(h.join(root, '.vscode', 'settings.json'), {
+        ['files.associations'] = { ['*.sample'] = filetype },
+        ['[php]'] = { ['editor.tabSize'] = 3 },
+      })
+    end
+    local buf = h.edit(h.join(from, 'demo.sample'))
+    assert.equals('lua', vim.bo[buf].filetype)
+    vim.cmd.file(vim.fn.fnameescape(h.join(to, 'demo.sample')))
+    assert.equals('php', vim.bo[buf].filetype)
+    assert.equals(3, vim.bo[buf].shiftwidth)
   end)
 
   it('gives exact filenames precedence over extension associations', function()

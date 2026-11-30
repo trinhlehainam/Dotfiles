@@ -1,4 +1,3 @@
-local buffer_utils = require('utils.buffer')
 local detector = require('configs.project.detector')
 local options = require('configs.project.options')
 local vscode_settings = require('configs.project.vscode_settings')
@@ -16,7 +15,7 @@ end
 
 function M.refresh_open_buffers()
   for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-    if buffer_utils.is_regular(bufnr) then
+    if vim.api.nvim_buf_is_loaded(bufnr) then
       detector.redetect_filetype(bufnr)
       options.apply_filetype_settings(bufnr)
     end

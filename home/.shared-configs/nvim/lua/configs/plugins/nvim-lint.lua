@@ -89,12 +89,12 @@ local function auto_lint(bufnr)
     return
   end
 
-  local ft_linters = linters_for_buf(bufnr)
-  if #ft_linters == 0 then
+  if not lint_on_save_enabled(bufnr) then
     return
   end
 
-  if lint_on_save_enabled(bufnr) == false then
+  local ft_linters = linters_for_buf(bufnr)
+  if #ft_linters == 0 then
     return
   end
 

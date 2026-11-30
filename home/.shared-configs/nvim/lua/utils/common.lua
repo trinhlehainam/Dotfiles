@@ -62,6 +62,30 @@ function M.merge_unique_strings(base, extra)
   return merged
 end
 
+---@param filetype string
+---@return string[]
+function M.filetype_keys(filetype)
+  if type(filetype) ~= 'string' or filetype == '' then
+    return {}
+  end
+
+  local keys = {}
+  local seen = {}
+
+  for _, part in ipairs(vim.split(filetype, '.', { plain = true })) do
+    if part ~= '' and not seen[part] then
+      seen[part] = true
+      table.insert(keys, part)
+    end
+  end
+
+  if not seen[filetype] then
+    table.insert(keys, filetype)
+  end
+
+  return keys
+end
+
 ---@param tbl table|nil
 ---@return string[]
 function M.sorted_keys(tbl)

@@ -9,15 +9,16 @@ local VSCODE_SETTINGS = '.vscode/settings.json'
 ---@type table<string, table>
 local settings_cache = {}
 local warned_missing_codesettings = false
+local client_root
 
 ---@return table|nil
-local function load_codesettings_util()
-  local ok, codesettings_util = pcall(require, 'codesettings.util')
+local function load_jsonc()
+  local ok, jsonc = pcall(require, 'codesettings.json.jsonc')
   if not ok then
     return nil
   end
 
-  return codesettings_util
+  return jsonc
 end
 
 ---@param root string
@@ -41,8 +42,8 @@ local function load_settings(root)
     return settings_cache[root]
   end
 
-  local codesettings_util = load_codesettings_util()
-  if not codesettings_util then
+  local jsonc = load_jsonc()
+  if not jsonc then
     if not warned_missing_codesettings then
       warned_missing_codesettings = true
       log.warn(
@@ -56,12 +57,9 @@ local function load_settings(root)
     return settings_cache[root]
   end
 
-  local ok_settings, settings = pcall(function()
-    -- Use the lower-level JSONC decoder instead of `local_settings()`: the
-    -- higher-level Settings loader expands dotted keys like `files.associations`
-    -- into nested tables, which breaks glob keys such as `*.templ`.
-    return codesettings_util.json_decode(raw)
-  end)
+  -- Keep literal association globs and top-level language selectors intact.
+  -- codesettings.util.json_decode also expands bracketed keys recursively.
+  local ok_settings, settings = pcall(jsonc.decode_jsonc, raw)
 
   if not ok_settings then
     log.warn(('Invalid JSON in %s: %s'):format(path, tostring(settings)), TITLE)
@@ -83,9 +81,40 @@ function M.read(root)
   return vim.deepcopy(load_settings(root))
 end
 
----@return boolean
-function M.is_available()
-  return load_codesettings_util() ~= nil
+---codesettings also queries its configured root while expanding workspace variables
+---and relative JSON schema URLs, even when the loader receives an explicit root.
+function M.root_dir()
+  return client_root or project_json.find_root(0)
+end
+
+---@param client vim.lsp.Client
+function M.apply_lsp_settings(client)
+  local root = client.root_dir
+  local folder = client.workspace_folders and client.workspace_folders[1]
+  if not root and folder and vim.startswith(folder.uri, 'file:') then
+    root = vim.uri_to_fname(folder.uri)
+  end
+  if not root or root == '' or not vim.uv.fs_stat(vim.fs.joinpath(root, VSCODE_SETTINGS)) then
+    return
+  end
+
+  -- Direct callers of vim.lsp.start() can share config tables across clients.
+  -- codesettings merges in place, so give it a private copy of the settings.
+  local config = { settings = vim.deepcopy(client.config.settings or client.settings) }
+  local previous_root = client_root
+  client_root = root
+  local ok, err = pcall(function()
+    require('codesettings').loader():root_dir(root):with_local_settings(client.name, config)
+  end)
+  client_root = previous_root
+  if not ok then
+    error(err, 0)
+  end
+  if not vim.deep_equal(client.settings, config.settings) then
+    -- Neovim reuses client.config on :lsp restart. Keep that input pristine.
+    client.settings = config.settings
+    client:notify('workspace/didChangeConfiguration', { settings = client.settings })
+  end
 end
 
 ---@param root? string

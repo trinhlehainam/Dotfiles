@@ -12,58 +12,10 @@ local BUFFER_INDENT_MANAGED_KEY = 'project_settings_indent_managed'
 
 ---@type table<string, dotfiles.project.FiletypeSettingsMap>
 local filetype_settings_cache = {}
-local suspend_filetype_apply = false
 
 ---@param key string
 local function warn_ignored(key)
   log.warn(('Ignored unsupported key "%s" in %s'):format(key, VSCODE_SETTINGS), TITLE)
-end
-
----@param filetype string
----@return string[]
-local function expand_filetype_keys(filetype)
-  if type(filetype) ~= 'string' or filetype == '' then
-    return {}
-  end
-
-  local keys = {}
-  local seen = {}
-
-  for _, part in ipairs(vim.split(filetype, '.', { plain = true })) do
-    if part ~= '' and not seen[part] then
-      seen[part] = true
-      table.insert(keys, part)
-    end
-  end
-
-  if not seen[filetype] then
-    table.insert(keys, filetype)
-  end
-
-  return keys
-end
-
----@param filetype_settings dotfiles.project.FiletypeSettings|nil
----@return boolean
-local function is_indent_managed_by_settings(filetype_settings)
-  return type(filetype_settings) == 'table'
-    and (
-      filetype_settings.detect_indentation == false
-      or filetype_settings.insert_spaces ~= nil
-      or filetype_settings.tab_size ~= nil
-    )
-end
-
----@param bufnr integer
----@return boolean
-local function is_indent_managed(bufnr)
-  return vim.b[bufnr][BUFFER_INDENT_MANAGED_KEY] == true
-end
-
----@param bufnr integer
----@param managed boolean
-local function set_indent_managed(bufnr, managed)
-  vim.b[bufnr][BUFFER_INDENT_MANAGED_KEY] = managed or nil
 end
 
 ---@param filetype_settings dotfiles.project.FiletypeSettingsMap
@@ -72,7 +24,7 @@ end
 local function merge_filetype_settings(filetype_settings, filetype)
   local merged = {}
 
-  for _, key in ipairs(expand_filetype_keys(filetype)) do
+  for _, key in ipairs(common.filetype_keys(filetype)) do
     merged = vim.tbl_extend('force', merged, filetype_settings[key] or {})
   end
 
@@ -154,17 +106,47 @@ local function load_filetype_settings(root)
   local raw = vscode_settings.read(root)
   local filetype_settings = {}
 
-  for _, key in ipairs(common.sorted_keys(raw)) do
-    if type(raw[key]) == 'table' then
-      parse_filetype_settings_block(key, raw[key], filetype_settings)
+  -- Multi-language blocks share defaults. A single-language block wins
+  -- for each key, regardless of the JSON decoder's table iteration order.
+  for _, key in ipairs({
+    'editor.insertSpaces',
+    'editor.tabSize',
+    'editor.detectIndentation',
+    'editor.formatOnSave',
+  }) do
+    if raw[key] ~= nil then
+      log.warn(
+        ('Ignored top-level "%s" in %s. Use a language block such as [lua].'):format(
+          key,
+          VSCODE_SETTINGS
+        ),
+        TITLE
+      )
     end
   end
+  local single_language = {}
+  for _, selector in ipairs(common.sorted_keys(raw)) do
+    if type(selector) == 'string' and selector:match('^%[') then
+      local languages = {}
+      local rest = selector:gsub('%[([^%[%]]+)%]', function(language)
+        table.insert(languages, vim.trim(language))
+        return ''
+      end)
+      if rest == '' then
+        local target = #languages == 1 and single_language or filetype_settings
+        for _, language in ipairs(languages) do
+          parse_filetype_settings_block(language, raw[selector], target)
+        end
+      end
+    end
+  end
+  filetype_settings = vim.tbl_deep_extend('force', filetype_settings, single_language)
 
   filetype_settings_cache[root] = filetype_settings
   return filetype_settings
 end
 
----@param root string
+---@param root string|nil
 ---@param filetype string
 ---@return dotfiles.project.FiletypeSettings|nil
 local function get_root_filetype_settings(root, filetype)
@@ -186,84 +168,77 @@ end
 ---@return string
 local function resolve_buffer_filetype_settings(bufnr, root)
   local filetype = vim.bo[bufnr].filetype
-  if filetype == '' then
-    return nil, filetype
-  end
-
-  if type(root) ~= 'string' or root == '' then
-    return nil, filetype
-  end
 
   return get_root_filetype_settings(root, filetype), filetype
 end
 
----@param bufnr integer
----@param filetype string
-local function reset_indent_options(bufnr, filetype)
-  if filetype == '' then
-    vim.bo[bufnr].expandtab = vim.go.expandtab
-    vim.bo[bufnr].tabstop = vim.go.tabstop
-    vim.bo[bufnr].shiftwidth = vim.go.shiftwidth
-    vim.bo[bufnr].softtabstop = vim.go.softtabstop
-    return
+local indent_options = { 'expandtab', 'tabstop', 'shiftwidth', 'softtabstop' }
+
+---Only restore options this layer owned. EditorConfig handlers can set several
+---options at once, so keep unrelated buffer values when replaying indentation.
+local function restore_indent_options(bufnr, filetype, reset)
+  local bo = vim.bo[bufnr]
+  local properties = vim.b[bufnr].editorconfig
+  local keep = {}
+  for _, name in ipairs(indent_options) do
+    if reset[name] then
+      if filetype == '' then
+        bo[name] = vim.go[name]
+      else
+        bo[name] = vim.filetype.get_option(filetype, name)
+      end
+    elseif type(properties) == 'table' then
+      keep[name] = bo[name]
+    end
   end
-
-  -- `vim.filetype.get_option()` caches the result after triggering `FileType`
-  -- once, so suppress this module's project-local callback during the lookup to
-  -- avoid polluting the global cache with root-specific values.
-  suspend_filetype_apply = true
-  local ok, err = xpcall(function()
-    vim.bo[bufnr].expandtab = vim.filetype.get_option(filetype, 'expandtab')
-    vim.bo[bufnr].tabstop = vim.filetype.get_option(filetype, 'tabstop')
-    vim.bo[bufnr].shiftwidth = vim.filetype.get_option(filetype, 'shiftwidth')
-    vim.bo[bufnr].softtabstop = vim.filetype.get_option(filetype, 'softtabstop')
-  end, debug.traceback)
-  suspend_filetype_apply = false
-
-  if not ok then
-    error(err)
+  if type(properties) == 'table' then
+    for _, key in ipairs({ 'indent_style', 'indent_size', 'tab_width' }) do
+      if properties[key] then
+        require('editorconfig').properties[key](bufnr, properties[key], properties)
+      end
+    end
+    for name, value in pairs(keep) do
+      bo[name] = value
+    end
   end
-end
-
----@param bufnr integer
----@param filetype_settings dotfiles.project.FiletypeSettings
-local function apply_resolved_filetype_settings(bufnr, filetype_settings)
-  if filetype_settings.insert_spaces ~= nil then
-    vim.bo[bufnr].expandtab = filetype_settings.insert_spaces
-  end
-
-  if filetype_settings.tab_size ~= nil then
-    vim.bo[bufnr].tabstop = filetype_settings.tab_size
-    vim.bo[bufnr].shiftwidth = filetype_settings.tab_size
-    vim.bo[bufnr].softtabstop = filetype_settings.tab_size
-  end
-end
-
----@param bufnr integer
----@param filetype string
----@param filetype_settings dotfiles.project.FiletypeSettings|nil
-local function sync_buffer_filetype_settings(bufnr, filetype, filetype_settings)
-  local managed = is_indent_managed_by_settings(filetype_settings)
-  if managed or is_indent_managed(bufnr) then
-    reset_indent_options(bufnr, filetype)
-  end
-
-  if filetype_settings then
-    apply_resolved_filetype_settings(bufnr, filetype_settings)
-  end
-
-  set_indent_managed(bufnr, managed)
 end
 
 ---@param bufnr integer
 ---@param root string|nil
 local function sync_buffer_settings_for_root(bufnr, root)
-  local filetype_settings, filetype = resolve_buffer_filetype_settings(bufnr, root)
-  if not filetype_settings and not is_indent_managed(bufnr) then
+  local settings, ft = resolve_buffer_filetype_settings(bufnr, root)
+  local previous = vim.b[bufnr][BUFFER_INDENT_MANAGED_KEY]
+  if not settings and not previous then
     return
   end
 
-  sync_buffer_filetype_settings(bufnr, filetype, filetype_settings)
+  settings = settings or {}
+  local explicit = {
+    expandtab = settings.insert_spaces,
+    tabstop = settings.tab_size,
+    shiftwidth = settings.tab_size,
+    softtabstop = settings.tab_size,
+  }
+  local managed, reset = {}, {}
+  for _, name in ipairs(indent_options) do
+    if explicit[name] ~= nil or settings.detect_indentation == false then
+      managed[name] = true
+    end
+    -- Older buffers recorded one boolean for all indentation settings.
+    if
+      explicit[name] == nil and (managed[name] or previous == true or (previous and previous[name]))
+    then
+      reset[name] = true
+    end
+  end
+  if next(reset) then
+    restore_indent_options(bufnr, ft, reset)
+  end
+
+  for name, value in pairs(explicit) do
+    vim.bo[bufnr][name] = value
+  end
+  vim.b[bufnr][BUFFER_INDENT_MANAGED_KEY] = next(managed) and managed or nil
 end
 
 ---@param bufnr integer
@@ -271,7 +246,7 @@ local function schedule_filetype_apply(bufnr)
   -- Run after the current autocmd stack so project-local settings win even if
   -- another `BufReadPost`/`BufWritePost` handler updates indentation later.
   vim.schedule(function()
-    if vim.api.nvim_buf_is_valid(bufnr) then
+    if vim.api.nvim_buf_is_loaded(bufnr) then
       M.apply_filetype_settings(bufnr)
     end
   end)
@@ -279,11 +254,11 @@ end
 
 ---@param bufnr integer
 function M.apply_filetype_settings(bufnr)
-  if not buffer_utils.is_regular(bufnr) then
-    return
+  if buffer_utils.is_regular(bufnr) then
+    sync_buffer_settings_for_root(bufnr, project_json.find_root(bufnr))
+  elseif vim.b[bufnr].project_settings_root then
+    sync_buffer_settings_for_root(bufnr, vim.b[bufnr].project_settings_root)
   end
-
-  sync_buffer_settings_for_root(bufnr, project_json.find_root(bufnr))
 end
 
 ---@param bufnr integer
@@ -293,6 +268,8 @@ function M.apply_filetype_settings_for_root(bufnr, root)
     return
   end
 
+  -- Virtual buffers such as Diffview revisions have no filesystem name.
+  vim.b[bufnr].project_settings_root = root
   sync_buffer_settings_for_root(bufnr, root)
 end
 
@@ -316,13 +293,11 @@ function M.setup(group)
   vim.api.nvim_create_autocmd('FileType', {
     group = group,
     callback = function(args)
-      if not suspend_filetype_apply then
-        M.apply_filetype_settings(args.buf)
-      end
+      M.apply_filetype_settings(args.buf)
     end,
   })
 
-  vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufWritePost' }, {
+  vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufNewFile', 'BufFilePost', 'BufWritePost' }, {
     group = group,
     callback = function(args)
       schedule_filetype_apply(args.buf)
