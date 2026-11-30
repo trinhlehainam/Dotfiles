@@ -55,6 +55,23 @@ config, Rails/Phoenix lockfile, or Django theme folder alone does not count.
 Biome attachment still uses nvim-lspconfig's checks, which handle monorepos and
 prefer the project's `node_modules/.bin/biome`.
 
+## Language server behavior
+
+Bash Language Server (`bashls`) starts once Mason has installed both the server
+and ShellCheck. It runs ShellCheck automatically for `sh` and `bash` buffers.
+If the ShellCheck install fails, retry with `:MasonInstall shellcheck`. Open shell
+buffers attach automatically when the install succeeds. With ShellCheck installed,
+`:Lint` works even when bashls is unavailable. Enabling project `lint_on_save`
+for shell buffers also runs the standalone linter on save and can show the same
+warning twice.
+
+Markdown Oxide supplies `:LspToday`, `:LspTomorrow`, and `:LspYesterday` in
+both plain Markdown projects and Obsidian vaults. In a vault, obsidian-ls
+handles overlapping features such as completion and go-to-definition.
+
+On native Windows with `ansible` installed, Ansible Language Server uses syntax
+validation and skips `ansible-lint`.
+
 ## First use, errors, and updates
 
 Each native LSP starts once its own required packages are ready. A failed optional
@@ -151,8 +168,10 @@ and duplicate server/formatter owners.
   resolving adapters or starting a session. Callback adapters let neotest keep
   control of its async tasks; Rust launch settings still come from rustaceanvim.
 
-Native `before_init` hooks run before codesettings applies
-`.vscode/settings.json`, so project settings take precedence.
+For servers configured by the registry, native `before_init` hooks run before
+codesettings applies `.vscode/settings.json`, so project settings take precedence.
+rustaceanvim v6 reads Rust settings itself. powershell.nvim supplies
+settings directly to its own client.
 PHP indexing and CodeLens remain in
 [features/intelephense.lua](../lua/features/intelephense.lua).
 

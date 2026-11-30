@@ -8,7 +8,9 @@ Create only the files you need:
 | `.nvim/tooling.json` | Formatters, linters, arguments, save behavior |
 | `.vscode/launch.json` | Debugging with nvim-dap |
 
-For each file, editor and tooling settings come from the nearest enclosing directory with `.git`, `.jj`, `.nvim`, or `.vscode`. All markers have equal priority. Nested projects use their own settings without inheriting parent settings. LSP settings load from each language server's root when it starts.
+For each file, editor and tooling settings come from the nearest enclosing directory with `.git`, `.jj`, `.nvim`, or `.vscode`. All markers have equal priority. Nested projects use their own settings without inheriting parent settings.
+
+Servers configured by the language registry load LSP settings from the client root at startup. Rust and PowerShell use their plugins' settings handling. [Language tooling](language-tooling.md#implementation-notes)
 
 ## Editor settings
 

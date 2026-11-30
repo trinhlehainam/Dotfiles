@@ -23,14 +23,8 @@ local M = {
 
 -- ansible-lint is not supported on Windows.
 if require('utils.common').IS_WINDOWS then
-  M.servers.ansiblels = {
-    settings = {
-      validation = {
-        lint = {
-          enabled = false,
-        },
-      },
-    },
+  M.servers.ansiblels.settings = {
+    ansible = { validation = { lint = { enabled = false } } },
   }
 else
   table.insert(M.tools, 'ansible-lint')

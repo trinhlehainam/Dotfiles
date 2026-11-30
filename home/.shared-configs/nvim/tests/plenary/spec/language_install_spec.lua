@@ -211,6 +211,23 @@ describe('language installation', function()
     assert.equals(1, enabled.intelephense)
   end)
 
+  it('starts bashls after ShellCheck is ready and before shellharden finishes', function()
+    languages = { require('configs.lsp.bash') }
+    state.seed('bash-language-server')
+    setup()
+    buffer('sh')
+    drain()
+    state.refresh()
+    drain()
+    assert.is_nil(enabled.bashls)
+    state.finish('shellcheck', true)
+    drain()
+    assert.equals(1, enabled.bashls)
+    state.finish('shellharden', true)
+    drain()
+    assert.equals(1, enabled.bashls)
+  end)
+
   it('waits for every required server dependency, including Vue for vtsls', function()
     languages = {
       {

@@ -55,6 +55,15 @@ describe('language tooling registry', function()
     end
   )
 
+  it('keeps ShellCheck available for manual linting on both shell filetypes', function()
+    package.loaded['configs.lsp.bash'] = nil
+    local registry = require('configs.lsp')
+    for _, filetype in ipairs({ 'sh', 'bash' }) do
+      assert.same({ 'shellcheck' }, registry.linters[filetype])
+      assert.is_false(registry.lint_on_save[filetype])
+    end
+  end)
+
   it('rejects competing server owners', function()
     package.loaded['configs.lsp.lua'] = { servers = { duplicate = {} } }
     package.loaded['configs.lsp.python'] = { servers = { duplicate = {} } }
