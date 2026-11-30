@@ -1,3 +1,4 @@
+local buffer_utils = require('utils.buffer')
 local common = require('utils.common')
 local log = require('utils.log')
 local project_json = require('configs.project.json')
@@ -56,7 +57,11 @@ local function load_files_associations(root)
   elseif type(raw) == 'table' then
     for _, glob in ipairs(common.sorted_keys(raw)) do
       local filetype = raw[glob]
-      if type(glob) == 'string' and type(filetype) == 'string' and filetype ~= '' then
+      if
+        type(glob) == 'string'
+        and type(filetype) == 'string'
+        and filetype:match('^[a-zA-Z0-9_.-]+$')
+      then
         local normalized = glob:gsub('\\', '/')
         local ok, matcher = pcall(vim.glob.to_lpeg, normalized)
         if ok and matcher then
@@ -123,7 +128,7 @@ end
 ---@param bufnr integer
 function M.redetect_filetype(bufnr)
   -- Keep Snacks' large-file protection when project associations are reapplied.
-  if vim.bo[bufnr].filetype == 'bigfile' then
+  if not buffer_utils.is_regular(bufnr) or vim.bo[bufnr].filetype == 'bigfile' then
     return
   end
 
@@ -154,19 +159,39 @@ function M.invalidate()
   files_associations_cache = {}
 end
 
+-- Let size-based protection win even for a project association. Asking Neovim
+-- preserves the installed detector's own thresholds and file checks.
+local matching_native = false
+local function match_association(path, bufnr)
+  if matching_native then
+    return
+  end
+  local ft = resolve_project_filetype(path)
+  if not ft or not bufnr or bufnr < 0 or vim.bo[bufnr].filetype == 'bigfile' then
+    return ft
+  end
+
+  matching_native = true
+  local ok, native_ft, on_detect = pcall(vim.filetype.match, { filename = path, buf = bufnr })
+  matching_native = false
+  if ok and native_ft == 'bigfile' then
+    return native_ft, on_detect
+  end
+  return ft
+end
+
 ---@param group integer
 function M.setup(group)
-  -- A single dynamic matcher leaves builtin extension/filename mappings intact
-  -- and discovers settings even for the first new file in a project.
+  -- Snacks uses '.*'. Identical keys in vim.filetype.add replace each other.
   vim.filetype.add({
     pattern = {
-      ['.*'] = { resolve_project_filetype, { priority = math.huge } },
+      ['.+'] = { match_association, { priority = math.huge } },
     },
   })
 
   -- Builtin exact filename entries precede pattern matchers, so apply project
   -- associations after detection as well (for example, CMakeLists.txt).
-  vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufNewFile' }, {
+  vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufNewFile', 'BufFilePost' }, {
     group = group,
     callback = function(args)
       M.redetect_filetype(args.buf)

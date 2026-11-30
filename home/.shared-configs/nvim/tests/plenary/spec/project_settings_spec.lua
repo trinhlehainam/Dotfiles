@@ -256,6 +256,58 @@ describe('project settings regression', function()
     assert.equals(3, vim.bo[bufnr].shiftwidth)
   end)
 
+  it('applies the single-language override on top of shared language settings', function()
+    local root = h.mktemp_root(base, 'language-blocks')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['[lua]'] = { ['editor.tabSize'] = 3 },
+      ['[lua][php]'] = { ['editor.tabSize'] = 6, ['editor.formatOnSave'] = false },
+    })
+    local project = require('configs.project')
+    for filetype, width in pairs({ lua = 3, php = 6 }) do
+      local buf = h.edit(h.join(root, 'example.' .. filetype))
+      assert.equals(width, vim.bo[buf].shiftwidth)
+      assert.is_false(project.get_editor_format_on_save(buf))
+    end
+  end)
+
+  it('preserves and restores EditorConfig indentation on new files and reload', function()
+    vim.cmd('runtime plugin/editorconfig.lua')
+    local root = h.mktemp_root(base, 'editorconfig')
+    h.write_file(
+      h.join(root, '.editorconfig'),
+      'root = true\n[*]\nindent_style = space\nindent_size = 3\n'
+    )
+    local path = h.join(root, '.vscode', 'settings.json')
+    h.write_json(path, { ['[lua]'] = { ['editor.insertSpaces'] = false } })
+    local buf = h.edit(h.join(root, 'new.lua'))
+    assert.is_true(vim.wait(1000, function()
+      return vim.bo[buf].expandtab == false and vim.bo[buf].shiftwidth == 3
+    end))
+    assert.is_false(vim.bo[buf].expandtab)
+    assert.equals(3, vim.bo[buf].shiftwidth)
+    h.write_json(path, { ['[lua]'] = { ['editor.tabSize'] = 6 } })
+    h.reload()
+    assert.is_true(vim.bo[buf].expandtab)
+    assert.equals(6, vim.bo[buf].shiftwidth)
+    h.write_json(path, vim.empty_dict())
+    h.reload()
+    assert.equals(3, vim.bo[buf].shiftwidth)
+    assert.equals(-1, vim.bo[buf].softtabstop)
+  end)
+
+  it('reloads virtual diff buffers using the root supplied by Diffview', function()
+    local root = h.mktemp_root(base, 'diff-root')
+    local settings = h.join(root, '.vscode', 'settings.json')
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[buf].filetype = 'lua'
+    h.write_json(settings, { ['[lua]'] = { ['editor.tabSize'] = 3 } })
+    require('configs.project.options').apply_filetype_settings_for_root(buf, root)
+    assert.equals(3, vim.bo[buf].shiftwidth)
+    h.write_json(settings, { ['[lua]'] = { ['editor.tabSize'] = 6 } })
+    h.reload()
+    assert.equals(6, vim.bo[buf].shiftwidth)
+  end)
+
   it('parses JSONC line comments for project file associations', function()
     local root = h.mktemp_root(base, 'jsonc-line-comments-root')
     local settings = h.join(root, '.vscode', 'settings.json')
@@ -537,7 +589,7 @@ describe('project settings regression', function()
     end
   end)
 
-  it('filters invalid formatter and linter argv overrides from tooling settings', function()
+  it('rejects incomplete formatter and linter argv overrides from tooling settings', function()
     local project = require('configs.project')
     local tooling = require('configs.project.tooling')
     local root = h.mktemp_root(base, 'tooling-argv-root')
@@ -604,8 +656,8 @@ describe('project settings regression', function()
       local conform_wrapper = conform.formatters.stubfmt
       local lint_wrapper = lint.linters.stublint
 
-      assert.same({ '--project-1', '--project-2' }, conform_wrapper(bufnr).args)
-      assert.same({ '--base', '--append-1', '--append-2' }, lint_wrapper().args)
+      assert.same({ '--base' }, conform_wrapper(bufnr).args)
+      assert.same({ '--base' }, lint_wrapper().args)
 
       local warned = vim.wait(1000, function()
         local messages = vim.api.nvim_exec2('messages', { output = true }).output

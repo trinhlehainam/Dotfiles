@@ -41,10 +41,15 @@ local conform_override_hooks = {}
 local conform_base_overrides = {}
 local lint_override_hooks = {}
 local lint_base_overrides = {}
+local warned_linters = {}
 
 ---@param key string
 local function warn_ignored(key)
   log.warn(('Ignored unsupported key "%s" in %s'):format(key, TOOLING_SETTINGS), TITLE)
+end
+
+local function is_object(value)
+  return type(value) == 'table' and not vim.islist(value)
 end
 
 ---@param relpath string
@@ -63,8 +68,9 @@ end
 ---@param relpath string
 ---@param key string
 ---@param value any
+---@param require_all boolean
 ---@return string[]|nil
-local function parse_string_list(relpath, key, value)
+local function parse_string_list(relpath, key, value, require_all)
   if not vim.islist(value) then
     log.warn(('Ignored unsupported key "%s" in %s'):format(key, relpath), TITLE)
     return nil
@@ -76,6 +82,9 @@ local function parse_string_list(relpath, key, value)
       table.insert(items, item)
     else
       log.warn(('Ignored unsupported key "%s" in %s'):format(key, relpath), TITLE)
+      if require_all then
+        return nil
+      end
     end
   end
 
@@ -87,7 +96,7 @@ end
 ---@param value any
 ---@return string[]
 local function parse_name_list(relpath, key, value)
-  return parse_string_list(relpath, key, value) or {}
+  return parse_string_list(relpath, key, value, false) or {}
 end
 
 ---@param relpath string
@@ -95,7 +104,7 @@ end
 ---@param raw table
 ---@return dotfiles.ProjectToolArgs
 local function parse_tool_args(relpath, scope, raw)
-  if type(raw) ~= 'table' then
+  if not is_object(raw) then
     log.warn(('Ignored unsupported key "%s" in %s'):format(scope, relpath), TITLE)
     return {}
   end
@@ -105,12 +114,12 @@ local function parse_tool_args(relpath, scope, raw)
     local value = raw[key]
 
     if key == 'args' then
-      local args = parse_string_list(relpath, ('%s.args'):format(scope), value)
+      local args = parse_string_list(relpath, ('%s.args'):format(scope), value, true)
       if args then
         parsed.args = args
       end
     elseif key == 'args_append' then
-      local args_append = parse_string_list(relpath, ('%s.args_append'):format(scope), value)
+      local args_append = parse_string_list(relpath, ('%s.args_append'):format(scope), value, true)
       if args_append then
         parsed.args_append = args_append
       end
@@ -128,7 +137,7 @@ end
 ---@param raw table
 ---@param defaults dotfiles.ProjectToolingDefaults
 local function parse_tooling_defaults(raw, defaults)
-  if type(raw) ~= 'table' then
+  if not is_object(raw) then
     warn_ignored('defaults')
     return
   end
@@ -160,7 +169,7 @@ end
 ---@param raw table
 ---@return dotfiles.ProjectToolingFiletypeSettings|nil
 local function parse_tooling_filetype(filetype, raw)
-  if type(raw) ~= 'table' then
+  if not is_object(raw) then
     warn_ignored(('filetypes.%s'):format(filetype))
     return nil
   end
@@ -220,19 +229,19 @@ local function load_tooling_settings(root)
 
     if key == 'defaults' then
       parse_tooling_defaults(value, tooling.defaults)
-    elseif key == 'filetypes' and type(value) == 'table' then
+    elseif key == 'filetypes' and is_object(value) then
       for _, filetype in ipairs(common.sorted_keys(value)) do
         local parsed = parse_tooling_filetype(filetype, value[filetype])
         if parsed then
           tooling.filetypes[filetype] = parsed
         end
       end
-    elseif key == 'formatters' and type(value) == 'table' then
+    elseif key == 'formatters' and is_object(value) then
       for _, name in ipairs(common.sorted_keys(value)) do
         tooling.formatters[name] =
           parse_tool_args(TOOLING_SETTINGS, ('formatters.%s'):format(name), value[name])
       end
-    elseif key == 'linters' and type(value) == 'table' then
+    elseif key == 'linters' and is_object(value) then
       for _, name in ipairs(common.sorted_keys(value)) do
         tooling.linters[name] =
           parse_tool_args(TOOLING_SETTINGS, ('linters.%s'):format(name), value[name])
@@ -244,30 +253,6 @@ local function load_tooling_settings(root)
 
   tooling_cache[root] = tooling
   return tooling
-end
-
----@param filetype string
----@return string[]
-local function filetype_keys(filetype)
-  if type(filetype) ~= 'string' or filetype == '' then
-    return {}
-  end
-
-  local keys = {}
-  local seen = {}
-
-  for _, part in ipairs(vim.split(filetype, '.', { plain = true })) do
-    if part ~= '' and not seen[part] then
-      seen[part] = true
-      table.insert(keys, part)
-    end
-  end
-
-  if not seen[filetype] then
-    table.insert(keys, filetype)
-  end
-
-  return keys
 end
 
 ---@param bufnr integer
@@ -300,7 +285,7 @@ local function get_tooling_settings(bufnr)
   merged.formatters = {}
   merged.linters = {}
 
-  for _, key in ipairs(filetype_keys(filetype)) do
+  for _, key in ipairs(common.filetype_keys(filetype)) do
     local filetype_settings = tooling.filetypes[key]
     if filetype_settings then
       merged.formatters =
@@ -321,10 +306,11 @@ local function get_tooling_settings(bufnr)
 end
 
 ---@param name string
+---@param original table|function|nil
 ---@return fun(bufnr: integer): table|nil
-local function build_conform_override(name)
+local function build_conform_override(name, original)
   return function(bufnr)
-    local base = conform_base_overrides[name]
+    local base = original
     if type(base) == 'function' then
       base = base(bufnr)
     end
@@ -353,6 +339,13 @@ local function build_conform_override(name)
       if not inherits then
         return require('conform.util').merge_formatter_configs(vim.deepcopy(base), project_override)
       end
+      if base.append_args and override.args_append then
+        project_override.append_args = require('conform.util').extend_args(
+          base.append_args,
+          override.args_append,
+          { append = true }
+        )
+      end
       return vim.tbl_deep_extend('force', vim.deepcopy(base), project_override)
     end
 
@@ -361,10 +354,11 @@ local function build_conform_override(name)
 end
 
 ---@param name string
+---@param original table|function
 ---@return fun(): table|nil
-local function build_lint_override(name)
+local function build_lint_override(name, original)
   return function()
-    local base = lint_base_overrides[name]
+    local base = original
     if type(base) == 'function' then
       base = base()
     end
@@ -393,7 +387,7 @@ local function build_lint_override(name)
   end
 end
 
----@param hooks table<string, boolean>
+---@param hooks table<string, function>
 ---@param bases table<string, any>
 ---@param target table<string, any>|nil
 local function restore_override_bases(hooks, bases, target)
@@ -401,21 +395,23 @@ local function restore_override_bases(hooks, bases, target)
     return
   end
 
-  for name in pairs(hooks) do
-    target[name] = bases[name]
+  for name, wrapper in pairs(hooks) do
+    if target[name] == wrapper then
+      target[name] = bases[name]
+    end
   end
 end
 
 function M.invalidate()
   tooling_cache = {}
 
-  local ok_conform, conform = pcall(require, 'conform')
-  if ok_conform and type(conform.formatters) == 'table' then
+  local conform = package.loaded.conform
+  if conform then
     restore_override_bases(conform_override_hooks, conform_base_overrides, conform.formatters)
   end
 
-  local ok_lint, lint = pcall(require, 'lint')
-  if ok_lint and type(lint.linters) == 'table' then
+  local lint = package.loaded.lint
+  if lint then
     restore_override_bases(lint_override_hooks, lint_base_overrides, lint.linters)
   end
 
@@ -423,6 +419,7 @@ function M.invalidate()
   conform_base_overrides = {}
   lint_override_hooks = {}
   lint_base_overrides = {}
+  warned_linters = {}
 end
 
 ---@param tooling dotfiles.ProjectResolvedToolingSettings|nil
@@ -439,10 +436,19 @@ local function ensure_conform_overrides(tooling)
   for name in pairs(tooling.formatter_overrides or {}) do
     if not conform_override_hooks[name] then
       conform_base_overrides[name] = conform.formatters[name]
-      conform.formatters[name] = build_conform_override(name)
-      conform_override_hooks[name] = true
+      conform.formatters[name] = build_conform_override(name, conform.formatters[name])
+      conform_override_hooks[name] = conform.formatters[name]
     end
   end
+end
+
+local function known_linter(lint, name)
+  local linter = lint.linters[name]
+  if not linter and not warned_linters[name] then
+    log.warn(('Ignored unknown project linter "%s"'):format(name), TITLE)
+    warned_linters[name] = true
+  end
+  return linter
 end
 
 ---@param tooling dotfiles.ProjectResolvedToolingSettings|nil
@@ -458,13 +464,11 @@ local function ensure_lint_overrides(tooling)
 
   for name in pairs(tooling.linter_overrides or {}) do
     if not lint_override_hooks[name] then
-      local base = lint.linters[name]
+      local base = known_linter(lint, name)
       if base then
-        lint_base_overrides[name] = base
-        lint.linters[name] = build_lint_override(name)
-        lint_override_hooks[name] = true
-      else
-        log.warn(('Ignored linter override for unknown linter "%s"'):format(name), TITLE)
+        lint_base_overrides[name] = rawget(lint.linters, name)
+        lint.linters[name] = build_lint_override(name, base)
+        lint_override_hooks[name] = lint.linters[name]
       end
     end
   end
@@ -501,7 +505,16 @@ function M.get_linters(bufnr)
   end
 
   ensure_lint_overrides(tooling)
-  return vim.deepcopy(tooling.linters or {})
+  local lint = package.loaded.lint
+  if not lint then
+    return {}
+  end
+  return vim
+    .iter(tooling.linters)
+    :filter(function(name)
+      return known_linter(lint, name) ~= nil
+    end)
+    :totable()
 end
 
 ---@param bufnr integer

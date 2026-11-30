@@ -7,9 +7,7 @@ return {
       live_reload = false,
       jsonls_integration = true,
       lua_ls_integration = true,
-      root_dir = function()
-        return require('configs.project.json').find_root(0)
-      end,
+      root_dir = require('configs.project.vscode_settings').root_dir,
     }
   end,
 }

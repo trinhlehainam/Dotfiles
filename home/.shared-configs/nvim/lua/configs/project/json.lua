@@ -8,7 +8,7 @@ local M = {}
 -- cached per `<root, relpath>` to avoid repeated disk reads during buffer events.
 
 local TITLE = 'project-json'
-local ROOT_MARKERS = { '.git', '.jj', '.nvim', '.vscode' }
+local ROOT_MARKERS = { { '.git', '.jj', '.nvim', '.vscode' } }
 
 ---@type table<string, table>
 local json_cache = {}
@@ -35,15 +35,12 @@ end
 
 ---@param path string
 ---@return string|nil
-local function find_root_from_path(path)
+function M.find_root_for_path(path)
   if type(path) ~= 'string' or path == '' then
     return nil
   end
 
-  -- A predicate gives all markers equal priority across Neovim versions.
-  return vim.fs.root(path, function(name)
-    return vim.tbl_contains(ROOT_MARKERS, name)
-  end)
+  return vim.fs.root(path, ROOT_MARKERS)
 end
 
 ---@param path string
@@ -66,18 +63,12 @@ local function decode_json_file(path)
     return {}
   end
 
-  if type(decoded) ~= 'table' then
+  if type(decoded) ~= 'table' or vim.islist(decoded) then
     log.warn(('Expected JSON object in %s'):format(path), TITLE)
     return {}
   end
 
   return decoded
-end
-
----@param path string
----@return string|nil
-function M.find_root_for_path(path)
-  return find_root_from_path(path)
 end
 
 ---@param bufnr? integer
@@ -87,10 +78,10 @@ function M.find_root(bufnr)
 
   local name = buffer_utils.name(bufnr)
   if name ~= '' then
-    return find_root_from_path(name)
+    return M.find_root_for_path(name)
   end
 
-  return find_root_from_path(vim.uv.cwd() or vim.fn.getcwd())
+  return M.find_root_for_path(vim.uv.cwd() or vim.fn.getcwd())
 end
 
 ---@param root string

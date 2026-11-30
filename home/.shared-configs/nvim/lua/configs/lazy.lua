@@ -24,10 +24,8 @@ end
 ---@return LazySpec
 function M.default_specs()
   return {
-    -- NOTE: First, some plugins that don't require any configuration
-
     -- Detect tabstop and shiftwidth automatically
-    'NMAC427/guess-indent.nvim',
+    { 'NMAC427/guess-indent.nvim', cond = not vim.g.vscode, opts = {} },
 
     -- NOTE: The import below automatically adds your own plugins, configuration, etc from `lua/custom/plugins/*.lua`
     --    You can use this folder to prevent any conflicts with this init.lua if you're interested in keeping

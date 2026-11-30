@@ -97,29 +97,26 @@ vim.keymap.set(
   { desc = 'Open floating diagnostic message' }
 )
 
-local codesettings = require('codesettings')
+local project_settings = require('configs.project.vscode_settings')
+local project_hooks = {
+  on_init = project_settings.apply_lsp_settings,
+  on_exit = project_settings.restore_lsp_settings,
+}
 
----Use the client root so project overrides follow each workspace.
----@param _ lsp.InitializeParams
----@param config vim.lsp.ClientConfig
-local function load_project_settings(_, config)
-  codesettings.loader():root_dir(config.root_dir):with_local_settings(config.name, config)
-end
-
-vim.lsp.config('*', { before_init = load_project_settings })
+vim.lsp.config('*', project_hooks)
 
 for name, config in vim.spairs(require('configs.lsp').servers) do
   vim.lsp.config(name, config)
 
-  -- Server hooks replace the wildcard hook; compose them so project settings run last.
-  local before_init = vim.lsp.config[name].before_init
-  if before_init ~= load_project_settings then
-    vim.lsp.config(name, {
-      before_init = function(params, resolved_config)
-        before_init(params, resolved_config)
-        load_project_settings(params, resolved_config)
-      end,
-    })
+  -- Server hooks replace the wildcard hooks. Run the project hooks first, so
+  -- server on_init hooks see the project settings.
+  for hook, project_hook in pairs(project_hooks) do
+    local server_hook = vim.lsp.config[name][hook]
+    if server_hook ~= project_hook then
+      local callbacks = { project_hook }
+      vim.list_extend(callbacks, type(server_hook) == 'table' and server_hook or { server_hook })
+      vim.lsp.config(name, { [hook] = callbacks })
+    end
   end
 end
 

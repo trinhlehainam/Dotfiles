@@ -2,7 +2,6 @@ local log = require('utils.log')
 local editor = require('configs.project.editor')
 local project_json = require('configs.project.json')
 local tooling = require('configs.project.tooling')
-local vscode_settings = require('configs.project.vscode_settings')
 
 local M = {}
 
@@ -32,7 +31,7 @@ local function create_reload_command()
 end
 
 function M.setup()
-  if setup_done or not vscode_settings.is_available() then
+  if setup_done or vim.g.vscode then
     return
   end
 
