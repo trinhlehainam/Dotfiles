@@ -55,17 +55,7 @@ config, Rails/Phoenix lockfile, or Django theme folder alone does not count.
 Biome attachment still uses nvim-lspconfig's checks, which handle monorepos and
 prefer the project's `node_modules/.bin/biome`.
 
-## First use, errors, and updates
-
-Each native LSP starts once its own required packages are ready. A failed optional
-formatter or linter does not block it. Automatic linting skips missing executables;
-formatting may temporarily fall back to the LSP.
-New installations can reactivate manually stopped LSPs or Tree-sitter highlighting
-in open buffers. Neovim also reapplies modelines when a new server is enabled.
-
-A failed tool or parser is not retried automatically in that session. Parser retry
-warnings are grouped per batch. Servers managed by Mason wait for its packages,
-even if another copy of the server is on `PATH`.
+## Language server behavior
 
 Bash Language Server (`bashls`) runs ShellCheck automatically for `sh` and
 `bash` buffers. Use `:Lint` for a manual check, including when bashls is
@@ -79,6 +69,18 @@ handles overlapping features such as completion and go-to-definition.
 
 On native Windows with `ansible` installed, Ansible Language Server uses syntax
 validation and skips `ansible-lint`.
+
+## First use, errors, and updates
+
+Each native LSP starts once its own required packages are ready. A failed optional
+formatter or linter does not block it. Automatic linting skips missing executables;
+formatting may temporarily fall back to the LSP.
+New installations can reactivate manually stopped LSPs or Tree-sitter highlighting
+in open buffers. Neovim also reapplies modelines when a new server is enabled.
+
+A failed tool or parser is not retried automatically in that session. Parser retry
+warnings are grouped per batch. Servers managed by Mason wait for its packages,
+even if another copy of the server is on `PATH`.
 
 | Task | Command and behavior |
 | --- | --- |
@@ -166,7 +168,7 @@ and duplicate server/formatter owners.
 
 For servers configured by the registry, native `before_init` hooks run before
 codesettings applies `.vscode/settings.json`, so project settings take precedence.
-The pinned rustaceanvim reads Rust settings itself. powershell.nvim supplies
+rustaceanvim v6 reads Rust settings itself. powershell.nvim supplies
 settings directly to its own client.
 PHP indexing and CodeLens remain in
 [features/intelephense.lua](../lua/features/intelephense.lua).
