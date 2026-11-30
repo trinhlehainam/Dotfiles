@@ -57,11 +57,12 @@ prefer the project's `node_modules/.bin/biome`.
 
 ## Language server behavior
 
-Bash Language Server (`bashls`) runs ShellCheck automatically for `sh` and
-`bash` buffers. Use `:Lint` for a manual check, including when bashls is
-unavailable. If bashls first checked a file before ShellCheck finished installing,
-run `:lsp restart bashls` to pick it up. Enabling project `lint_on_save` for shell
-buffers also runs the standalone linter on save and can show the same warning twice.
+Bash Language Server (`bashls`) starts once Mason has installed both the server
+and ShellCheck. It runs ShellCheck automatically for `sh` and `bash` buffers.
+If the ShellCheck install fails, retry with `:MasonInstall shellcheck`. Open shell
+buffers attach automatically when the install succeeds. Use `:Lint` for a manual
+check. Enabling project `lint_on_save` for shell buffers also runs the standalone
+linter on save and can show the same warning twice.
 
 Markdown Oxide supplies `:LspToday`, `:LspTomorrow`, and `:LspYesterday` in
 both plain Markdown projects and Obsidian vaults. In a vault, obsidian-ls
