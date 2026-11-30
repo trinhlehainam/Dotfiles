@@ -100,6 +100,8 @@ The command refreshes loaded buffers across projects and clears cached settings 
 
 Use `:lsp restart` in the affected buffer to apply changed LSP settings. Each client reads its own workspace settings and expands `${workspaceFolder}` against its root. When only workspace folders are configured, Neovim uses the first folder if it has a local file URI. Single-file clients with neither a root nor a workspace folder keep their server defaults, including when the foreground buffer belongs to a project. Debug profiles reload separately when a new session starts.
 
+The codesettings.nvim `lua_ls` and `jsonls` integrations push settings again when a buffer attaches, and send them to every running client with that server name. When two open workspaces use the same server, that push carries the settings of the workspace whose buffer attached.
+
 ## Check the effective settings
 
 - Run `:setlocal filetype? expandtab? tabstop? shiftwidth? softtabstop?` in the affected buffer.

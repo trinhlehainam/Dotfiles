@@ -5,6 +5,7 @@ describe('LSP server setup', function()
   local original_modules
   local base
   local clients
+  local scratch
   local enabled_configs
   local module_names = {
     'configs.plugins.nvim-lspconfig',
@@ -55,11 +56,17 @@ describe('LSP server setup', function()
       'kickstart-lsp-attach',
       'kickstart-lsp-detach',
       'dotfiles-language-install',
+      'codesettings_lua_ls',
+      'codesettings_emmylua_ls',
     }) do
       pcall(vim.api.nvim_del_augroup_by_name, name)
     end
     for _, client in ipairs(clients) do
       client:stop(true)
+    end
+    if scratch then
+      pcall(vim.api.nvim_buf_delete, scratch, { force = true })
+      scratch = nil
     end
     vim.lsp.config._configs = original.configs
     vim.lsp._enabled_configs = original.enabled_configs
@@ -121,6 +128,23 @@ describe('LSP server setup', function()
       return client.initialized
     end))
     return client, received
+  end
+
+  -- Neovim lists a client once its on_init hooks have run, so the restarted
+  -- client has already received its settings when this returns.
+  local function restart_client(client)
+    vim.cmd('lsp restart ' .. client.name)
+    local restarted
+    assert.is_true(vim.wait(1000, function()
+      for _, candidate in ipairs(vim.lsp.get_clients({ name = client.name })) do
+        if candidate.id > client.id then
+          restarted = candidate
+          return true
+        end
+      end
+    end))
+    table.insert(clients, restarted)
+    return restarted
   end
 
   it('preserves server initialization and applies project settings from the client root', function()
@@ -201,18 +225,59 @@ describe('LSP server setup', function()
     assert.same({ 'old' }, received.settings.Lua.workspace.library)
 
     h.write_json(path, { ['Lua.workspace.library'] = { 'new' } })
-    vim.cmd('lsp restart lua_ls')
-    local restarted
-    assert.is_true(vim.wait(1000, function()
-      for _, client in ipairs(vim.lsp.get_clients({ name = 'lua_ls' })) do
-        if client.id ~= first.id then
-          restarted = client
-          return true
-        end
-      end
-    end))
-    table.insert(clients, restarted)
+    restart_client(first)
     assert.same({ Lua = { workspace = { library = { 'new' } } } }, received.settings)
+  end)
+
+  it('drops removed workspace settings for a server outside the registry', function()
+    local root = h.mktemp_root(base, 'unregistered')
+    local path = h.join(root, '.vscode', 'settings.json')
+    h.write_json(path, { ['gopls.gofumpt'] = true, ['gopls.staticcheck'] = true })
+    vim.lsp.config('gopls', { settings = { gopls = { usePlaceholders = true } } })
+    use_servers({})
+    require('configs.plugins.nvim-lspconfig')
+
+    local first, received = start_client('gopls', { root_dir = root })
+    assert.is_true(received.settings.gopls.staticcheck)
+
+    h.write_json(path, { ['gopls.gofumpt'] = true })
+    restart_client(first)
+    assert.same({ gopls = { gofumpt = true, usePlaceholders = true } }, received.settings)
+  end)
+
+  it('keeps project settings when codesettings updates an attached client', function()
+    local root = h.mktemp_root(base, 'attached')
+    local path = h.join(root, '.vscode', 'settings.json')
+    h.write_json(path, { ['Lua.hint.enable'] = true })
+    local exits = 0
+    use_servers({
+      lua_ls = {
+        settings = { Lua = { telemetry = { enable = false } } },
+        on_exit = function()
+          exits = exits + 1
+        end,
+      },
+    })
+    require('configs.plugins.nvim-lspconfig')
+    -- The deployed config enables this integration. On every LspAttach it merges
+    -- its library into client.config.settings and pushes that table to the server.
+    require('codesettings.integrations.luals').setup()
+    scratch = vim.api.nvim_create_buf(false, true)
+
+    local first, received = start_client('lua_ls', { root_dir = root })
+    vim.lsp.buf_attach_client(scratch, first.id)
+    assert.is_true(received.settings.Lua.hint.enable)
+    assert.equals(1, #received.settings.Lua.workspace.library)
+    assert.same(received.settings, first.settings)
+    assert.same({ Lua = { telemetry = { enable = false } } }, vim.lsp.config.lua_ls.settings)
+
+    h.write_json(path, { ['Lua.workspace.checkThirdParty'] = false })
+    restart_client(first)
+    assert.equals(1, exits)
+    assert.is_nil(received.settings.Lua.hint)
+    assert.is_false(received.settings.Lua.workspace.checkThirdParty)
+    assert.equals(1, #received.settings.Lua.workspace.library)
+    assert.is_false(received.settings.Lua.telemetry.enable)
   end)
 
   it('configures every server before enabling it for already open buffers', function()

@@ -97,19 +97,26 @@ vim.keymap.set(
   { desc = 'Open floating diagnostic message' }
 )
 
-local load_project_settings = require('configs.project.vscode_settings').apply_lsp_settings
+local project_settings = require('configs.project.vscode_settings')
+local project_hooks = {
+  on_init = project_settings.apply_lsp_settings,
+  on_exit = project_settings.restore_lsp_settings,
+}
 
-vim.lsp.config('*', { on_init = load_project_settings })
+vim.lsp.config('*', project_hooks)
 
 for name, config in vim.spairs(require('configs.lsp').servers) do
   vim.lsp.config(name, config)
 
-  -- Server hooks replace the wildcard hook. Let them see the project settings.
-  local on_init = vim.lsp.config[name].on_init
-  if on_init ~= load_project_settings then
-    local callbacks = { load_project_settings }
-    vim.list_extend(callbacks, type(on_init) == 'table' and on_init or { on_init })
-    vim.lsp.config(name, { on_init = callbacks })
+  -- Server hooks replace the wildcard hooks. Run the project hooks first, so
+  -- server on_init hooks see the project settings.
+  for hook, project_hook in pairs(project_hooks) do
+    local server_hook = vim.lsp.config[name][hook]
+    if server_hook ~= project_hook then
+      local callbacks = { project_hook }
+      vim.list_extend(callbacks, type(server_hook) == 'table' and server_hook or { server_hook })
+      vim.lsp.config(name, { [hook] = callbacks })
+    end
   end
 end
 

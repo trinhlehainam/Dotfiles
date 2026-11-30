@@ -11,6 +11,10 @@ local settings_cache = {}
 local warned_missing_codesettings = false
 local client_root
 
+---Settings each running client was started with, keyed by client id.
+---@type table<integer, { config: vim.lsp.ClientConfig, settings: table? }>
+local started_settings = {}
+
 ---@return table|nil
 local function load_jsonc()
   local ok, jsonc = pcall(require, 'codesettings.json.jsonc')
@@ -111,9 +115,25 @@ function M.apply_lsp_settings(client)
     error(err, 0)
   end
   if not vim.deep_equal(client.settings, config.settings) then
-    -- Neovim reuses client.config on :lsp restart. Keep that input pristine.
+    -- codesettings integrations merge into client.config.settings and push that
+    -- table whenever a buffer attaches, so it must hold the project values too.
+    started_settings[client.id] = { config = client.config, settings = client.config.settings }
+    client.config.settings = config.settings
     client.settings = config.settings
     client:notify('workspace/didChangeConfiguration', { settings = client.settings })
+  end
+end
+
+---Neovim reuses client.config on :lsp restart. Hand back the settings the client
+---was started with, so the next start reads the project file afresh.
+---@param _code integer
+---@param _signal integer
+---@param client_id integer
+function M.restore_lsp_settings(_code, _signal, client_id)
+  local started = started_settings[client_id]
+  if started then
+    started_settings[client_id] = nil
+    started.config.settings = started.settings
   end
 end
 
