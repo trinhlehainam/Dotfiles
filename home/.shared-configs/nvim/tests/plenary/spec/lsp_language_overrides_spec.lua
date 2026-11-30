@@ -73,8 +73,10 @@ describe('Ansible validation with Ansible installed', function()
         language.servers.ansiblels
       )
       local validation = config.settings.ansible.validation
+      assert.is_nil(config.settings.validation)
       assert.is_true(validation.enabled)
       assert.equals(not windows, validation.lint.enabled)
+      assert.equals('ansible-lint', validation.lint.path)
       assert.equals(not windows, vim.tbl_contains(language.tools, 'ansible-lint'))
     end)
   end
