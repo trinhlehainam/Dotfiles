@@ -38,8 +38,9 @@ return {
           and vim.fs.normalize(client.config.root_dir or '')
             == vim.fs.normalize(config.root_dir or '')
       end,
-      on_attach = function(client, bufnr)
-        if not obsidian.is_vault(bufnr) then
+      on_init = function(client)
+        local root = client.root_dir
+        if not root or vim.fn.isdirectory(vim.fs.joinpath(root, '.obsidian')) == 0 then
           return
         end
 

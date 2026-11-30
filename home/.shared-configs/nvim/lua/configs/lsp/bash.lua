@@ -20,4 +20,5 @@ return {
   servers = { bashls = {} },
   formatters = { bash = { 'shellharden' }, sh = { 'shellharden' } },
   linters = { bash = { 'shellcheck' }, sh = { 'shellcheck' } },
+  lint_on_save = false, -- bashls already runs ShellCheck automatically.
 }

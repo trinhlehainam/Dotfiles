@@ -67,6 +67,19 @@ A failed tool or parser is not retried automatically in that session. Parser ret
 warnings are grouped per batch. Servers managed by Mason wait for its packages,
 even if another copy of the server is on `PATH`.
 
+Bash Language Server (`bashls`) runs ShellCheck automatically for `sh` and
+`bash` buffers. Use `:Lint` for a manual check, including when bashls is
+unavailable. If bashls first checked a file before ShellCheck finished installing,
+run `:lsp restart bashls` to pick it up. Enabling project `lint_on_save` for shell
+buffers also runs the standalone linter on save and can show the same warning twice.
+
+Markdown Oxide supplies `:LspToday`, `:LspTomorrow`, and `:LspYesterday` in
+both plain Markdown projects and Obsidian vaults. In a vault, obsidian-ls
+handles overlapping features such as completion and go-to-definition.
+
+On native Windows with `ansible` installed, Ansible Language Server uses syntax
+validation and skips `ansible-lint`.
+
 | Task | Command and behavior |
 | --- | --- |
 | Diagnose a tool | `:MasonLog`, `:checkhealth mason` |
@@ -151,8 +164,10 @@ and duplicate server/formatter owners.
   resolving adapters or starting a session. Callback adapters let neotest keep
   control of its async tasks; Rust launch settings still come from rustaceanvim.
 
-Native `before_init` hooks run before codesettings applies
-`.vscode/settings.json`, so project settings take precedence.
+For servers configured by the registry, native `before_init` hooks run before
+codesettings applies `.vscode/settings.json`, so project settings take precedence.
+The pinned rustaceanvim reads Rust settings itself. powershell.nvim supplies
+settings directly to its own client.
 PHP indexing and CodeLens remain in
 [features/intelephense.lua](../lua/features/intelephense.lua).
 
