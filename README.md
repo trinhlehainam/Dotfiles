@@ -10,7 +10,9 @@ chezmoi apply
 
 Edit Neovim and Yazi in `home/.shared-configs/nvim/` and `home/.shared-configs/yazi/`. The hook generates their Unix and Windows wrappers from those sources. Edit WezTerm directly in `home/dot_config/wezterm/`.
 
-To add a shared tool, create `home/.shared-configs/<tool>/` and put its configuration files there. Then register the source directory and its Unix and Windows targets in the [tool registry](scripts/tools.config.ts).
+To add a shared tool, create `home/.shared-configs/<tool>/` and put its configuration files there. Register the source directory and its Unix and Windows targets. [Tool registry](scripts/tools.config.ts)
+
+Add both `home/<wrapperRoot>` paths to `.gitignore`. Use `targetPrefix` paths in `home/.chezmoiignore` so Windows skips the Unix destination and macOS and Linux skip the Windows destination. The existing `AppData` rule covers Windows destinations under that directory. [Git ignore rules](.gitignore) and [chezmoi platform rules](home/.chezmoiignore)
 
 After editing the bootstrap hook in your active source checkout, run `chezmoi init` to regenerate your chezmoi configuration. To regenerate just the wrappers and removal manifest, run `pnpm run reconcile:configs` from the repository root. Preview the result with `chezmoi diff`. [Hook template](home/.chezmoi.toml.tmpl)
 
