@@ -1,0 +1,39 @@
+name: Dotfile checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: sudo apt-get update && sudo apt-get install -y zsh
+      - run: pnpm test
+      - uses: JohnnyMorganz/stylua-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: v2.6.0
+          args: --check --verify home/.shared-configs/nvim home/dot_config/wezterm
+
+  neovim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: v0.12.7
+      - name: Install test plugins
+        run: |
+          while read -r repo revision; do
+            dir="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/${repo##*/}"
+            git init -q "$dir"
+            git -C "$dir" fetch -q --depth=1 "https://github.com/$repo.git" "$revision"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+          done < scripts/nvim-test-plugins.lock
+      - run: make -C home/.shared-configs/nvim test test-tmux
