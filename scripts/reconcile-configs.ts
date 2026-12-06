@@ -6,7 +6,6 @@ import { parseArgs } from "node:util";
 
 import {
   resolveBasePaths,
-  resolvePathOverrides,
   tokenizeShellWords,
 } from "./chezmoi-paths.ts";
 import { type ToolConfig, tools as defaultTools, validateToolRegistry } from "./tools.config.ts";
@@ -649,7 +648,7 @@ export async function reconcileAllTools(
     }
   }
 
-  const { repoRoot, sourceStateRoot } = resolveBasePaths(options, defaultRepoRoot);
+  const { sourceStateRoot } = resolveBasePaths(options, defaultRepoRoot);
   const removeManifestPath = options.removeManifestPath ?? path.join(sourceStateRoot, ".chezmoiremove");
   const logMode = options.logMode ?? resolveLogMode(process.env.CHEZMOI_ARGS ?? "");
   const writers: LogWriters = {

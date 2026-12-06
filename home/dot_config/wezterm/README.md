@@ -1,25 +1,17 @@
-# WezTerm configuration
+# WezTerm shortcuts
 
-A small, modular WezTerm config written in Lua.
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl-h/j/k/l` | Move between panes. |
+| `Alt-,/./u/d` | Resize panes. |
+| `Ctrl+Shift+V` | Paste clipboard text. |
+| `Ctrl+Shift+I` | In a Windows WezTerm WSL pane, save the clipboard image under `/tmp/wezterm-smart-paste/` and insert its `@path`. With no image, the pane stays as it was. |
 
-## Smart splits
-
-Use `Ctrl-h/j/k/l` to navigate and `Alt-,/./u/d` to resize. The official
-smart-splits v3 GUI plugin handles requests from Neovim. When tmux is running,
-WezTerm forwards these keys to it, checking the local process or the remote
-`IS_TMUX` marker. See the
-[routing and setup guide](../../.shared-configs/nvim/doc/smart-splits.md).
-
-## Clipboard shortcuts
-
-- `Ctrl+Shift+V`: paste text directly, without launching PowerShell or WSL commands.
-- `Ctrl+Shift+I`: in Windows WezTerm with a WSL pane, save the clipboard image as a PNG
-  under `/tmp/wezterm-smart-paste/` and insert its `@path`. If no image can be saved,
-  nothing is inserted.
+Run `:checkhealth smart-splits` in Neovim to diagnose pane navigation. [Routing and setup guide](https://github.com/trinhlehainam/Dotfiles/blob/main/home/.shared-configs/nvim/doc/smart-splits.md)
 
 ## References / inspiration
 
-This configuration borrows ideas and small implementation details from:
+This configuration draws on the following projects and implementation notes.
 
 - https://github.com/KevinSilvester/wezterm-config
 - https://github.com/mrjones2014/smart-splits.nvim (concept for “smart” pane navigation/resizing)

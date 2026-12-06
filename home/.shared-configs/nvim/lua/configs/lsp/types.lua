@@ -14,6 +14,7 @@
 ---@field neotest? fun(): neotest.Adapter
 
 ---@class dotfiles.lsp.Registry
+---@field module_names string[] Language modules in registration order.
 ---@field by_filetype table<string, dotfiles.lsp.Language[]>
 ---@field server_tools table<string, string[]>
 ---@field parsers string[]

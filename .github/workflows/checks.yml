@@ -1,0 +1,40 @@
+name: Dotfile checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - name: Install zsh and chezmoi for integration tests
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo chezmoi.deb https://github.com/twpayne/chezmoi/releases/download/v2.74.0/chezmoi_2.74.0_linux_amd64.deb
+          echo 'dd9fc97d67b2708e4e2276a213ae7eb99e667752491b4ba2efe78252de6e19ad  chezmoi.deb' | sha256sum --check
+          sudo apt-get update
+          sudo apt-get install -y zsh ./chezmoi.deb
+      - run: command -v pwsh && pnpm test
+      - uses: JohnnyMorganz/stylua-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: v2.6.0
+          args: --check --verify home/.shared-configs/nvim home/dot_config/wezterm
+
+  neovim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: v0.12.7
+      - run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+      - run: make -C home/.shared-configs/nvim test-ci

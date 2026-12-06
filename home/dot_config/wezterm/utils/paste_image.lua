@@ -48,7 +48,11 @@ local function make_screenshot_filename()
   end
 
   -- Fallback for older runtimes: keep second precision but add random suffix.
-  return string.format('screenshot_%s_%06d.png', wezterm.strftime('%Y%m%d_%H%M%S'), math.random(0, 999999))
+  return string.format(
+    'screenshot_%s_%06d.png',
+    wezterm.strftime('%Y%m%d_%H%M%S'),
+    math.random(0, 999999)
+  )
 end
 
 ---@param windows_path string

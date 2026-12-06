@@ -199,73 +199,76 @@ describe('utils.lsp_codelens', function()
     }, enable_calls)
   end)
 
-  it('stacks contexts without new requests and re-enables built-in codelens on final clear', function()
-    local bufnr = make_buf({ 'local value = 1' })
-    table.insert(buffers, bufnr)
+  it(
+    'stacks contexts without new requests and re-enables built-in codelens on final clear',
+    function()
+      local bufnr = make_buf({ 'local value = 1' })
+      table.insert(buffers, bufnr)
 
-    local request_count = 0
-    clients[1] = {
-      id = 1,
-      _bufnr = bufnr,
-      offset_encoding = 'utf-16',
-      supports_method = function(_, method)
-        return method == Methods.textDocument_codeLens
-      end,
-      request = function(_, _, _, callback)
-        request_count = request_count + 1
-        callback(nil, {
-          {
-            range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-            command = { title = 'Lens Title' },
-          },
-        })
-      end,
-    }
+      local request_count = 0
+      clients[1] = {
+        id = 1,
+        _bufnr = bufnr,
+        offset_encoding = 'utf-16',
+        supports_method = function(_, method)
+          return method == Methods.textDocument_codeLens
+        end,
+        request = function(_, _, _, callback)
+          request_count = request_count + 1
+          callback(nil, {
+            {
+              range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
+              command = { title = 'Lens Title' },
+            },
+          })
+        end,
+      }
 
-    codelens.set_context(bufnr, 'diffview', 'eol')
+      codelens.set_context(bufnr, 'diffview', 'eol')
 
-    wait_for('expected initial eol codelens', function()
+      wait_for('expected initial eol codelens', function()
+        local row = get_rendered_rows(bufnr)[0]
+        return row and row.placement == 'eol' and row.text == '  Lens Title'
+      end)
+      assert.equals(1, request_count)
+
+      codelens.set_context(bufnr, 'gitsigns_blame', 'eol')
       local row = get_rendered_rows(bufnr)[0]
-      return row and row.placement == 'eol' and row.text == '  Lens Title'
-    end)
-    assert.equals(1, request_count)
+      assert.same({ placement = 'eol', text = '  Lens Title' }, row)
+      assert.equals(1, request_count)
+      assert.same({
+        {
+          enable = false,
+          bufnr = bufnr,
+        },
+      }, enable_calls)
 
-    codelens.set_context(bufnr, 'gitsigns_blame', 'eol')
-    local row = get_rendered_rows(bufnr)[0]
-    assert.same({ placement = 'eol', text = '  Lens Title' }, row)
-    assert.equals(1, request_count)
-    assert.same({
-      {
-        enable = false,
-        bufnr = bufnr,
-      },
-    }, enable_calls)
+      codelens.clear_context(bufnr, 'diffview')
+      row = get_rendered_rows(bufnr)[0]
+      assert.same({ placement = 'eol', text = '  Lens Title' }, row)
+      assert.equals(1, request_count)
+      assert.same({
+        {
+          enable = false,
+          bufnr = bufnr,
+        },
+      }, enable_calls)
 
-    codelens.clear_context(bufnr, 'diffview')
-    row = get_rendered_rows(bufnr)[0]
-    assert.same({ placement = 'eol', text = '  Lens Title' }, row)
-    assert.equals(1, request_count)
-    assert.same({
-      {
-        enable = false,
-        bufnr = bufnr,
-      },
-    }, enable_calls)
+      codelens.clear_context(bufnr, 'gitsigns_blame')
 
-    codelens.clear_context(bufnr, 'gitsigns_blame')
-
-    assert.same({}, get_rendered_rows(bufnr))
-    assert.same({
-      {
-        enable = false,
-        bufnr = bufnr,
-      },
-      {
-        enable = true,
-        bufnr = bufnr,
-      },
-    }, enable_calls)
-  end)
+      assert.same({}, get_rendered_rows(bufnr))
+      assert.same({
+        {
+          enable = false,
+          bufnr = bufnr,
+        },
+        {
+          enable = true,
+          bufnr = bufnr,
+        },
+      }, enable_calls)
+    end
+  )
 
   it('clears while editing and ignores stale responses from older refreshes', function()
     local bufnr = make_buf({ 'local value = 1' })
@@ -452,7 +455,10 @@ describe('utils.lsp_codelens', function()
 
     wait_for('expected valid codelens render for in-range row only', function()
       local rows = get_rendered_rows(bufnr)
-      return rows[0] and rows[0].placement == 'eol' and rows[0].text == '  Valid Lens' and rows[5] == nil
+      return rows[0]
+        and rows[0].placement == 'eol'
+        and rows[0].text == '  Valid Lens'
+        and rows[5] == nil
     end)
   end)
 
