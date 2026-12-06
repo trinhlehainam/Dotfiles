@@ -1,12 +1,12 @@
 # macOS zsh
 
-Use macOS’s bundled `/bin/zsh`. Install chezmoi and Bun. From the checkout you want to apply, preview the three shell files.
+Use macOS’s bundled `/bin/zsh`. Install chezmoi and Bun. Run the commands below from the root of your Dotfiles checkout, where `.chezmoiroot` lives. First preview the changes to your three shell files.
 
 ```sh
 chezmoi -S "$PWD" diff ~/.zprofile ~/.zshrc ~/.zsh_aliases
 ```
 
-Carry over any local settings you need, then apply the files and start a login shell.
+Before applying, copy settings you want to keep from `~/.zprofile`, `~/.zshrc` and `~/.zsh_aliases` into the matching source files under `home/` (`dot_zprofile`, `dot_zshrc` and `dot_zsh_aliases`, respectively). Run the diff again, then apply the files and start a login shell.
 
 ```sh
 chezmoi -S "$PWD" apply ~/.zprofile ~/.zshrc ~/.zsh_aliases
