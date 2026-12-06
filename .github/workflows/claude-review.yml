@@ -1,18 +1,5 @@
 name: Claude PR Review
 
-# =============================================================================
-# Uses Z.ai's Anthropic-compatible endpoint for Claude Code Action
-#
-# Setup:
-# 1. Get API key: https://z.ai/manage-apikey/apikey-list
-# 2. Add GitHub secret: ZAI_API_KEY
-# 3. Optional: adjust model mapping here as Z.ai updates supported coding models
-#
-# Docs:
-# - https://docs.z.ai/devpack/tool/claude
-# - https://docs.z.ai/devpack/latest-model
-# - https://github.com/anthropics/claude-code-action
-# =============================================================================
 on:
   pull_request:
     types: [opened]
@@ -33,15 +20,12 @@ jobs:
       - name: PR Review with Progress Tracking
         uses: anthropics/claude-code-action@v1
         with:
-          # Use z.ai API key instead of Claude Code OAuth token
           anthropic_api_key: ${{ secrets.ZAI_API_KEY }}
-          prompt: "/review-pr REPO: ${{ github.repository }} PR_NUMBER: ${{ github.event.pull_request.number }}"
+          prompt: "Review pull request ${{ github.event.pull_request.number }} in ${{ github.repository }}. Post actionable line-specific findings inline and general findings on the pull request."
           claude_args: |
             --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*),mcp__github_inline_comment__create_inline_comment"
         env:
-          # Point to z.ai's Anthropic-compatible endpoint
           ANTHROPIC_BASE_URL: https://api.z.ai/api/anthropic
-          # Override Claude Code's default model mapping to Z.ai's latest coding-agent guide
           CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000"
           ANTHROPIC_DEFAULT_HAIKU_MODEL: "glm-5.3-flash[1m]"
           ANTHROPIC_DEFAULT_SONNET_MODEL: "glm-5.3[1m]"

@@ -1,10 +1,13 @@
-local query = vim.treesitter.query.parse('lua', [[
+local query = vim.treesitter.query.parse(
+  'lua',
+  [[
   (variable_declaration (assignment_statement (variable_list name: (identifier) @binding)))
   (variable_declaration (variable_list name: (identifier) @binding))
   (function_declaration name: (identifier) @function)
   (parameters name: (identifier) @parameter)
   (comment) @annotation
-]])
+]]
+)
 
 local files = vim.system({ 'git', 'ls-files', '-z', '--', '*.lua' }):wait()
 assert(files.code == 0, files.stderr)

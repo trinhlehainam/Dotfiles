@@ -12,6 +12,13 @@ describe('shipped language modules', function()
         local language = package.loaded['configs.lsp.' .. name]
         assert.is_table(language, 'Unregistered language module: ' .. filename)
         assert.is_nil(getmetatable(language), filename)
+        local lines = vim.fn.readfile(root .. '/' .. filename)
+        assert.is_true(
+          vim.iter(lines):any(function(line)
+            return vim.trim(line) == '---@type dotfiles.lsp.Language'
+          end),
+          'Missing language type annotation: ' .. filename
+        )
         for _, adapter in ipairs(language.dap or {}) do
           assert.is_string(packages[adapter], 'Unknown Mason DAP adapter: ' .. adapter)
           assert.is_true(vim.tbl_contains(language.debug_tools or {}, packages[adapter]), filename)
