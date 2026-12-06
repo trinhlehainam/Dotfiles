@@ -13,7 +13,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: sudo apt-get update && sudo apt-get install -y zsh
-      - run: pnpm test
+      - run: command -v pwsh && pnpm test
       - uses: JohnnyMorganz/stylua-action@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -28,12 +28,5 @@ jobs:
         with:
           neovim: true
           version: v0.12.7
-      - name: Install test plugins
-        run: |
-          while read -r repo revision; do
-            dir="${XDG_DATA_HOME:-$HOME/.local/share}/nvim/lazy/${repo##*/}"
-            git init -q "$dir"
-            git -C "$dir" fetch -q --depth=1 "https://github.com/$repo.git" "$revision"
-            git -C "$dir" checkout -q --detach FETCH_HEAD
-          done < scripts/nvim-test-plugins.lock
-      - run: make -C home/.shared-configs/nvim test test-tmux
+      - run: nvim --clean -l scripts/check-lua-names.lua
+      - run: make -C home/.shared-configs/nvim test-ci

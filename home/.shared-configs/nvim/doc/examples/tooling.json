@@ -1,0 +1,19 @@
+{
+  "defaults": {
+    "format_on_save": true,
+    "lint_on_save": true
+  },
+  "filetypes": {
+    "php": {
+      "formatters": ["php_cs_fixer"],
+      "linters": ["phpstan"],
+      "format_on_save": false
+    }
+  },
+  "formatters": {
+    "php_cs_fixer": { "args_append": ["--using-cache=no"] }
+  },
+  "linters": {
+    "phpstan": { "args_append": ["--memory-limit=1G"] }
+  }
+}
