@@ -2,6 +2,10 @@
 
 Use Neovim 0.12 or later. Open a source file to install its editing tools. Mason installs the tools in the background. Install the language runtime yourself. Parser builds also require a compiler and Tree-sitter CLI. [Parser prerequisites](https://github.com/nvim-treesitter/nvim-treesitter#requirements)
 
+Opening a supported file requests its tools. Once the required packages are ready, its server attaches to the open buffer. Missing parsers also start highlighting in place. Reopen a file to pick up a grammar installed later for a code fence. Debug adapters for Go, PHP, Python and Rust install on the first debug request.
+
+Biome requires a `biome.json` or `biome.jsonc` file, or an `@biomejs/biome` dependency. Tailwind requires a `tailwind.config.{js,cjs,mjs,ts,cts,mts}` file or a `tailwindcss` dependency. Reopen affected files after adding either tool to a project. On native Windows, Ansible uses syntax validation when `ansible` is installed and skips `ansible-lint`.
+
 | Task | Command |
 | --- | --- |
 | Diagnose an installation | `:MasonLog` or `:checkhealth mason` |

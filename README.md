@@ -8,7 +8,9 @@ chezmoi diff
 chezmoi apply
 ```
 
-After changing the bootstrap hook, regenerate your active chezmoi configuration. [Hook template](home/.chezmoi.toml.tmpl)
+Edit Neovim and Yazi in `home/.shared-configs/nvim/` and `home/.shared-configs/yazi/`. The hook generates their Unix and Windows wrappers from those sources. Edit WezTerm directly in `home/dot_config/wezterm/`. Register a new shared tool in the [tool registry](scripts/tools.config.ts).
+
+After editing the bootstrap hook in your active source checkout, run `chezmoi init` to regenerate your chezmoi configuration. To regenerate just the wrappers and removal manifest, run `pnpm run reconcile:configs` from the repository root. Preview the result with `chezmoi diff`. [Hook template](home/.chezmoi.toml.tmpl)
 
 - [macOS shell setup](docs/mac-zsh.md)
 - [Neovim project settings](home/.shared-configs/nvim/doc/project-settings.md)
@@ -16,4 +18,4 @@ After changing the bootstrap hook, regenerate your active chezmoi configuration.
 - [WezTerm shortcuts](home/dot_config/wezterm/README.md) and [tmux pane navigation](home/.shared-configs/nvim/doc/smart-splits.md)
 - [Neovim checks](home/.shared-configs/nvim/tests/README.md)
 
-For the repository’s TypeScript tools, run `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test`.
+The repository’s TypeScript tools require Bun and pnpm. From the repository root, run `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test`.

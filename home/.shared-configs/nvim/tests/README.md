@@ -1,6 +1,8 @@
 # Neovim checks
 
-From this Neovim directory, run `make test-ci` with Neovim 0.12+, Git, Make, Bash, tmux and network access. It fetches the [test plugin revisions](plugins.lock) into a temporary directory. For existing plugin checkouts use `make test` and `make test-tmux`.
+From `home/.shared-configs/nvim` in a full repository checkout, run `make test-ci` in a POSIX shell with Neovim 0.12+, Git, Make, Bash, tmux and network access. It fetches the test plugins into a temporary directory. Your interactive Neovim uses its own `lazy-lock.json`. [Test plugin revisions](plugins.lock)
+
+To use existing plugin checkouts, run `make test` for the Neovim specs and `make test-tmux` for the terminal integration. Set a plugin’s path when it lives outside the usual lazy.nvim directory, for example `PLENARY_DIR`, `MASON_DIR` or `MASON_DAP_DIR`.
 
 To run one spec, pass its path to Plenary.
 

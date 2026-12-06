@@ -27,6 +27,7 @@ local languages = {
 
 ---@type dotfiles.lsp.Registry
 local M = {
+  module_names = languages,
   by_filetype = {},
   server_tools = {},
   parsers = {},
@@ -39,7 +40,7 @@ local M = {
 }
 local neotest_factories = {}
 
-for _, name in ipairs(languages) do
+for _, name in ipairs(M.module_names) do
   ---@type dotfiles.lsp.Language
   local language = require('configs.lsp.' .. name)
   assert(

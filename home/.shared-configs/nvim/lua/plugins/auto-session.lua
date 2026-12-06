@@ -5,7 +5,7 @@ return {
   init = function()
     -- :mksession names special-buffer placeholders with :file before restoring their options.
     -- BufFilePre still sees an empty name, so matching a Reader URI here cannot work.
-    -- Use auto-session's flag: a failed script can leave g:SessionLoad set.
+    -- auto_session_spec.lua covers this internal flag. A failed restore can leave g:SessionLoad set.
     vim.api.nvim_create_autocmd('BufFilePre', {
       group = vim.api.nvim_create_augroup('auto-session-placeholders', { clear = true }),
       callback = function(event)

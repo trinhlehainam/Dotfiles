@@ -30,10 +30,13 @@ function fixture() {
   };
   // Allows an extracted test-only zsh without installing it on the host.
   if (process.env.ZSH_TEST_FPATH) env.FPATH = process.env.ZSH_TEST_FPATH;
+  // Load the fixture's dotfiles without running system-wide completion or PATH setup.
+  const zshenv = ["unsetopt GLOBAL_RCS"];
   if (process.env.ZSH_TEST_MODULE_PATH) {
     env.ZSH_TEST_MODULE_PATH = process.env.ZSH_TEST_MODULE_PATH;
-    writeFileSync(join(home, ".zshenv"), 'module_path=("$ZSH_TEST_MODULE_PATH" $module_path)\n');
+    zshenv.push('module_path=("$ZSH_TEST_MODULE_PATH" $module_path)');
   }
+  writeFileSync(join(home, ".zshenv"), zshenv.join("\n") + "\n");
   return {
     root, home, env,
     command(name: string, body: string) {
@@ -64,7 +67,7 @@ test.skipIf(!zsh)("zsh starts with optional tools absent and uses Mac aliases", 
 test.skipIf(!zsh)("login and non-login startup recover Brew prefix and completions from PATH", () => {
   const f = fixture();
   try {
-    mkdirSync(join(f.env.ZSH_TEST_BREW_PREFIX!, "share/zsh/site-functions"), { recursive: true });
+    mkdirSync(join(f.env.ZSH_TEST_BREW_PREFIX!, "share/zsh/site-functions"), { recursive: true, mode: 0o755 });
     f.command("brew", 'case "$1" in --prefix) printf "%s\\n" "$ZSH_TEST_BREW_PREFIX" ;; shellenv) : ;; esac');
     for (const login of [false, true]) {
       const result = f.run(String.raw`
