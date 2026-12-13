@@ -1,4 +1,4 @@
-.PHONY: test test-tmux test-ci test-tool-install test-plugin-load
+.PHONY: test test-nvim test-wezterm test-tmux test-ci test-tool-install test-plugin-load
 
 # A terminal inside Neovim inherits the parent RPC address in $NVIM.
 NVIM = nvim
@@ -15,12 +15,22 @@ export PLENARY_NVIM := $(value NVIM)
 plenary_nvim = "$$PLENARY_NVIM"
 endif
 plenary = $(plenary_nvim) --headless --noplugin -u tests/plenary/minimal_init.lua -c "DotfilesTest $(1)" -c "cquit 1"
+wezterm_test = tests/plenary/integration/wezterm_navigation_spec.lua \
+	dot_config/wezterm/utils/pane.lua dot_config/wezterm/utils/navigation.lua
 
-test:
+test: test-nvim
+ifeq ($(SPEC),)
+	$(call plenary,$(wezterm_test))
+endif
+
+test-nvim:
 	$(call plenary)
 
+test-wezterm:
+	$(call plenary,$(wezterm_test))
+
 test-tmux:
-	$(call plenary,tests/plenary/integration/tmux_markers_spec.lua)
+	$(call plenary,tests/plenary/integration/tmux_markers_spec.lua dot_tmux.conf dot_bashrc)
 
 test-ci:
 	sh tests/run-ci.sh

@@ -1,10 +1,15 @@
 # Neovim checks
 
-From `home/.shared-configs/nvim` in a full repository checkout, run `make test-ci` in a POSIX shell with Neovim 0.12 or later, Git, GNU Make, Bash, tmux and network access. CI targets Neovim 0.12.7 and 0.13.0. It fetches the test plugins into a temporary directory. Your interactive Neovim uses its own `lazy-lock.json`. [Test plugin revisions](plugins.lock)
+From `home/.shared-configs/nvim` in a full repository checkout, run `make test-ci` for the Neovim specs and both terminal integrations. It needs a POSIX shell, Neovim 0.12 or later, Git, GNU Make, Bash, tmux and network access to stage the pinned plugins in a temporary directory. CI targets Neovim 0.12.7 and 0.13.0. Your interactive Neovim uses its own `lazy-lock.json`. [Test plugin revisions](plugins.lock)
 
-To use existing plugin checkouts, run `make test` for the Neovim specs and `make test-tmux` for the terminal integration. Set a plugin’s path when it lives outside the usual lazy.nvim directory, for example `PLENARY_DIR`, `MASON_DIR` or `MASON_DAP_DIR`.
+With existing plugin checkouts, run these targets from the Neovim directory.
 
-Use `SPEC` to run one file and pass `NVIM` on the Make command line to select a Neovim executable for the Plenary checks.
+- `make test-nvim` runs the Neovim specs, including smart-splits, in a full checkout or a standalone copy of the Neovim subtree.
+- `make test` runs the Neovim specs and WezTerm routing in a full checkout.
+- `make test-wezterm` loads the pane and navigation modules under `home/dot_config/wezterm/utils` with a stubbed WezTerm API.
+- `make test-tmux` uses Bash, tmux, `home/dot_bashrc` and `home/dot_tmux.conf` to test reattachment and marker cleanup.
+
+Set a plugin's path when it lives outside the usual lazy.nvim directory, for example `PLENARY_DIR`, `MASON_DIR` or `MASON_DAP_DIR`. Use `SPEC` with `make test` or `make test-nvim` to run one file. Pass `NVIM` on the Make command line to select a Neovim executable for the Plenary checks.
 
 ```sh
 make test SPEC=tests/plenary/spec/project_detection_spec.lua NVIM=/path/to/nvim

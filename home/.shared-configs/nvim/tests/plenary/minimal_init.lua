@@ -62,9 +62,17 @@ local function discover(directory, paths)
 end
 
 vim.api.nvim_create_user_command('DotfilesTest', function(opts)
-  local spec = opts.args ~= '' and opts.args or vim.env.SPEC
+  local spec = opts.fargs[1] or vim.env.SPEC
   if spec and spec ~= '' then
     assert(vim.fn.filereadable(spec) == 1, 'Spec is not readable: ' .. spec)
+    local repo_home = vim.fn.fnamemodify(repo_root, ':h:h')
+    for index = 2, #opts.fargs do
+      local path = repo_home .. '/' .. opts.fargs[index]
+      assert(
+        vim.fn.filereadable(path) == 1,
+        'Integration requires a full checkout. Missing file: ' .. path
+      )
+    end
     return require('plenary.busted').run(spec)
   end
 
@@ -104,4 +112,4 @@ vim.api.nvim_create_user_command('DotfilesTest', function(opts)
     end
   end
   vim.cmd.cquit({ count = failed and 1 or 0 })
-end, { nargs = '?' })
+end, { nargs = '*' })

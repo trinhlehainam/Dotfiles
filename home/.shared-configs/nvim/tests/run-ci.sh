@@ -19,5 +19,6 @@ while read -r repo revision || [ -n "$repo" ]; do
   git -C "$dir" checkout -q --detach FETCH_HEAD
 done < tests/plugins.lock
 
-make test SPEC=
+make test-nvim SPEC=
+make test-wezterm
 make test-tmux
