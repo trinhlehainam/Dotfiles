@@ -185,6 +185,53 @@ describe('configs.lsp.php unused reference diagnostics', function()
     assert.equals(1, requests.resolve)
     assert_unused_reference_hint(bufnr)
   end)
+
+  it('completes an empty batch without requesting a resolve', function()
+    bufnr = make_buf({ '<?php' })
+    local state = { refresh_seq = 1 }
+    unused_refs_states[bufnr] = state
+    local batches = {}
+    resolve_unused_reference_lenses(bufnr, client, state, state.refresh_seq, {}, function(resolved)
+      batches[#batches + 1] = resolved
+    end)
+    assert.same({ {} }, batches)
+    assert.equals(0, requests.resolve)
+  end)
+
+  it('settles each slot once across synchronous returns, errors and duplicate replies', function()
+    bufnr = make_buf({ '<?php', 'function unused() {}' })
+    local state = { refresh_seq = 1 }
+    unused_refs_states[bufnr] = state
+    local lenses = vim.tbl_map(function(symbol)
+      local lens = unresolved_unused_lens()
+      lens.data.symbol = symbol
+      return lens
+    end, { 'sync', 'error', 'late' })
+    local resolved = vim.deepcopy(lenses)
+    for _, lens in ipairs(resolved) do
+      lens.command = { title = '0 References' }
+    end
+    local replies, batches = {}, {}
+    client.request = function(_, _, lens, callback)
+      if lens.data.symbol == 'sync' then
+        callback(nil, resolved[1])
+        return false
+      end
+      replies[lens.data.symbol] = callback
+      return true
+    end
+
+    resolve_unused_reference_lenses(bufnr, client, state, state.refresh_seq, lenses, function(batch)
+      batches[#batches + 1] = batch
+    end)
+    assert.same({}, batches)
+    replies.error({ message = 'resolve failed' }, resolved[2])
+    replies.error(nil, resolved[2])
+    assert.same({}, batches)
+    replies.late(nil, resolved[3])
+    replies.late(nil, resolved[2])
+    assert.same({ { resolved[1], lenses[2], resolved[3] } }, batches)
+  end)
 end)
 
 describe('Intelephense refresh scheduling', function()
@@ -246,6 +293,71 @@ describe('Intelephense refresh scheduling', function()
       },
     })
   end
+
+  local function complete_with_lenses(lenses)
+    request_event('pending', 1)
+    request_event('complete', 1)
+    cached_lenses = vim.tbl_map(function(lens)
+      return { lens = lens, client_id = client.id }
+    end, lenses)
+  end
+
+  it(
+    'publishes the unused hint when the first resolve is rejected and a later one succeeds',
+    function()
+      local rejected = unresolved_unused_lens()
+      rejected.data.symbol = 'rejected'
+      local unused = unresolved_unused_lens()
+      local reply
+      client.request = function(_, method, lens, callback)
+        assert.equals(Methods.codeLens_resolve, method)
+        if lens.data.symbol == 'rejected' then
+          return false
+        end
+        reply = callback
+        return true
+      end
+
+      complete_with_lenses({ rejected, unused })
+      assert.is_true(vim.wait(500, function()
+        return reply ~= nil
+      end, 10))
+      assert.same({}, get_unused_reference_diagnostics(bufnr))
+
+      unused.command = { title = '0 References' }
+      reply(nil, unused)
+      assert_unused_reference_hint(bufnr)
+    end
+  )
+
+  it('discards outstanding resolves after an edit or an Intelephense detach', function()
+    local reply
+    client.request = function(_, method, _, callback)
+      assert.equals(Methods.codeLens_resolve, method)
+      reply = callback
+      return true
+    end
+    local function request_resolve()
+      reply = nil
+      local lens = unresolved_unused_lens()
+      complete_with_lenses({ lens })
+      assert.is_true(vim.wait(500, function()
+        return reply ~= nil
+      end, 10))
+      lens.command = { title = '0 References' }
+      return lens
+    end
+
+    local after_edit = request_resolve()
+    vim.api.nvim_buf_set_lines(bufnr, 2, -1, false, { '// changed' })
+    reply(nil, after_edit)
+    assert.same({}, get_unused_reference_diagnostics(bufnr))
+
+    local after_detach = request_resolve()
+    vim.api.nvim_exec_autocmds('LspDetach', { buffer = bufnr, data = { client_id = client.id } })
+    reply(nil, after_detach)
+    assert.same({}, get_unused_reference_diagnostics(bufnr))
+  end)
 
   it('does no lens scans while typing and consumes one completed shared request', function()
     for index = 1, 50 do

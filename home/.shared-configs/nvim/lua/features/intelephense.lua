@@ -289,46 +289,41 @@ local function resolve_unused_reference_lenses(bufnr, client, state, seq, lenses
     return
   end
 
+  -- A request can fail or call back before the next request is dispatched.
   local pending = 0
-  local finished = false
-  local function finish()
-    if finished then
-      return
+  for _, lens in ipairs(resolved_lenses) do
+    if not lens.command then
+      pending = pending + 1
     end
-
-    finished = true
+  end
+  if pending == 0 then
     on_done(resolved_lenses)
+    return
   end
 
   for index, lens in ipairs(resolved_lenses) do
     if not lens.command then
-      pending = pending + 1
-      local ok = client:request(Methods.codeLens_resolve, lens, function(err, resolved_lens)
-        if finished or not is_unused_reference_refresh_current(bufnr, state, seq) then
+      local settled = false
+      local function settle(err, resolved_lens)
+        if settled or not is_unused_reference_refresh_current(bufnr, state, seq) then
           return
         end
 
+        settled = true
         pending = pending - 1
         if not err and resolved_lens then
           resolved_lenses[index] = resolved_lens
         end
 
         if pending == 0 then
-          finish()
-        end
-      end, bufnr)
-
-      if not ok then
-        pending = pending - 1
-        if pending == 0 then
-          finish()
+          on_done(resolved_lenses)
         end
       end
-    end
-  end
 
-  if pending == 0 then
-    finish()
+      if not client:request(Methods.codeLens_resolve, lens, settle, bufnr) then
+        settle()
+      end
+    end
   end
 end
 
