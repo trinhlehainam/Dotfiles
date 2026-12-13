@@ -43,6 +43,7 @@ describe('LSP buffer features', function()
     original = {
       get_client_by_id = vim.lsp.get_client_by_id,
       get_clients = vim.lsp.get_clients,
+      buf_request = vim.lsp.buf_request,
       config = vim.lsp.config,
       codelens_enable = vim.lsp.codelens.enable,
       diagnostic_config = vim.diagnostic.config,
@@ -96,6 +97,7 @@ describe('LSP buffer features', function()
 
     vim.lsp.get_client_by_id = original.get_client_by_id
     vim.lsp.get_clients = original.get_clients
+    vim.lsp.buf_request = original.buf_request
     vim.lsp.config = original.config
     vim.lsp.codelens.enable = original.codelens_enable
     vim.diagnostic.config = original.diagnostic_config
@@ -105,16 +107,26 @@ describe('LSP buffer features', function()
     end
   end)
 
-  it(
-    'leaves document highlighting to illuminate instead of adding a second request loop',
-    function()
-      local bufnr = make_buf()
-      add_client(7, vim.lsp.protocol.Methods.textDocument_documentHighlight)
-      emit('LspAttach', bufnr, 7)
-      local callbacks = vim.api.nvim_get_autocmds({ event = 'CursorHold', buffer = bufnr })
-      assert.same({}, callbacks)
+  it('leaves document highlighting to vim-illuminate', function()
+    local bufnr = make_buf()
+    local document_highlight = vim.lsp.protocol.Methods.textDocument_documentHighlight
+    local requests = 0
+    vim.lsp.buf_request = function(buf, method, ...)
+      if method == document_highlight then
+        requests = requests + 1
+        return {}
+      end
+      return original.buf_request(buf, method, ...)
     end
-  )
+    add_client(7, document_highlight)
+    vim.api.nvim_set_current_buf(bufnr)
+    emit('LspAttach', bufnr, 7)
+    vim.api.nvim_exec_autocmds(
+      { 'CursorHold', 'CursorHoldI', 'CursorMoved', 'CursorMovedI' },
+      { buffer = bufnr }
+    )
+    assert.equals(0, requests)
+  end)
 
   it('toggles inlay hints only in the buffer owning the keymap', function()
     local bufnr = make_buf()
