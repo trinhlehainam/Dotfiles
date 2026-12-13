@@ -6,7 +6,6 @@ describe('LSP buffer features', function()
   local original
   local buffers
   local clients
-  local hint_states
 
   local function make_buf()
     local bufnr = vim.api.nvim_create_buf(false, true)
@@ -35,7 +34,6 @@ describe('LSP buffer features', function()
   before_each(function()
     buffers = {}
     clients = {}
-    hint_states = {}
     original_modules = {}
     for _, name in ipairs(module_names) do
       original_modules[name] = package.loaded[name]
@@ -50,11 +48,7 @@ describe('LSP buffer features', function()
       diagnostic_config = vim.diagnostic.config,
       keymap_set = vim.keymap.set,
       current_buf = vim.api.nvim_get_current_buf(),
-      hints_enabled = vim.lsp.inlay_hint.is_enabled(),
     }
-    for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-      hint_states[bufnr] = vim.lsp.inlay_hint.is_enabled({ bufnr = bufnr })
-    end
 
     vim.lsp.get_client_by_id = function(id)
       return clients[id]
@@ -92,12 +86,6 @@ describe('LSP buffer features', function()
   after_each(function()
     for _, group in ipairs(group_names) do
       pcall(vim.api.nvim_del_augroup_by_name, group)
-    end
-    vim.lsp.inlay_hint.enable(original.hints_enabled)
-    for bufnr, enabled in pairs(hint_states) do
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        vim.lsp.inlay_hint.enable(enabled, { bufnr = bufnr })
-      end
     end
     vim.api.nvim_set_current_buf(original.current_buf)
     for _, bufnr in ipairs(buffers) do

@@ -40,33 +40,65 @@ describe('session buffer restoration', function()
   end
 
   local function leave_swap(name)
+    local writer = root .. '/write-swap.lua'
+    local backup = root .. '/saved-swap'
+    local metadata = root .. '/swap-info'
     local script = string.format(
       [[
+vim.o.swapfile = true
+vim.o.updatecount = 200
 vim.o.directory = %q
 vim.cmd.file(vim.fn.fnameescape(%q))
 vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'unsaved text' })
 vim.cmd('silent preserve')
--- Bypass Neovim's normal shutdown so the swap survives for the restore test.
-os.exit(0)
+local path = vim.fn.swapname(vim.api.nvim_get_current_buf())
+assert(path ~= '', 'preserve did not create a swapfile')
+assert(vim.uv.fs_copyfile(path, %q))
+assert(vim.fn.writefile({ path, tostring(vim.fn.getpid()) }, %q) == 0)
+vim.cmd('qa!')
 ]],
       root .. '/swap//',
-      name
+      name,
+      backup,
+      metadata
     )
-    local result = vim
-      .system({
-        vim.v.progpath,
-        '--headless',
-        '--clean',
-        '-i',
-        'NONE',
-        '-c',
-        'lua ' .. script,
-      }, { text = true, env = { NVIM_LOG_FILE = root .. '/nvim.log' } })
-      :wait(10000)
-    assert.equals(0, result.code, result.stderr)
-    local swaps = vim.fn.glob(root .. '/swap/*', false, true)
-    assert.equals(1, #swaps)
-    return swaps[1]
+    assert.equals(0, vim.fn.writefile(vim.split(script, '\n'), writer))
+    local env = vim.tbl_extend('force', vim.fn.environ(), {
+      XDG_CONFIG_HOME = root .. '/config',
+      XDG_DATA_HOME = root .. '/data',
+      XDG_STATE_HOME = root .. '/state',
+      XDG_CACHE_HOME = root .. '/cache',
+      NVIM_LOG_FILE = root .. '/nvim.log',
+    })
+    env.NVIM_APPNAME = nil
+    local process = vim.system({
+      vim.v.progpath,
+      '--headless',
+      '--noplugin',
+      '-u',
+      'NONE',
+      '-i',
+      'NONE',
+      '-l',
+      writer,
+    }, { text = true, clear_env = true, env = env })
+    local result = process:wait(10000)
+    assert.equals(0, result.code, result.stdout .. result.stderr)
+
+    -- Restore the exact filename only after the writer has closed and removed it.
+    local path, pid = unpack(vim.fn.readfile(metadata))
+    assert.equals(process.pid, tonumber(pid))
+    assert.equals(vim.uv.fs_realpath(root .. '/swap'), vim.uv.fs_realpath(vim.fs.dirname(path)))
+    assert.is_nil(vim.uv.fs_stat(path), 'swap survived clean shutdown')
+    assert(vim.uv.fs_copyfile(backup, path))
+    local info = vim.fn.swapinfo(path)
+    assert.is_nil(info.error)
+    assert.equals(1, info.dirty)
+    assert.is_true(
+      info.pid == 0 or info.pid == process.pid,
+      'swap owner did not match the exited writer'
+    )
+    return path
   end
 
   before_each(function()
@@ -149,6 +181,8 @@ os.exit(0)
     assert.is_false(restore_session())
     assert.is_false(require('auto-session.config').auto_save)
     assert.equals(1, vim.fn.filereadable(stale_swap))
+    vim.cmd('silent recover! ' .. vim.fn.fnameescape(source))
+    assert.same({ 'unsaved text' }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
   end)
 
   it('keeps swap enabled when naming an ordinary buffer outside session restore', function()
