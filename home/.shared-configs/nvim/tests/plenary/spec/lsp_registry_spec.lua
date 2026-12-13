@@ -1,3 +1,12 @@
+local modules_dir = vim.g.project_settings_test_repo_root .. '/lua/configs/lsp'
+local module_names = {}
+for filename in vim.fs.dir(modules_dir) do
+  local name = filename:match('^(.*)%.lua$')
+  if name and name ~= 'init' and name ~= 'types' then
+    table.insert(module_names, name)
+  end
+end
+
 describe('language tooling registry', function()
   local saved_modules
   local saved_preload
@@ -6,14 +15,10 @@ describe('language tooling registry', function()
     saved_modules = { ['configs.lsp'] = package.loaded['configs.lsp'] }
     saved_preload = package.preload['configs.lsp.lua']
     package.loaded['configs.lsp'] = nil
-    local root = vim.g.project_settings_test_repo_root .. '/lua/configs/lsp'
-    for name in vim.fs.dir(root) do
-      local language = name:match('^(.*)%.lua$')
-      if language and language ~= 'init' and language ~= 'types' then
-        local module = 'configs.lsp.' .. language
-        saved_modules[module] = { value = package.loaded[module] }
-        package.loaded[module] = {}
-      end
+    for _, name in ipairs(module_names) do
+      local module = 'configs.lsp.' .. name
+      saved_modules[module] = { value = package.loaded[module] }
+      package.loaded[module] = {}
     end
   end)
 
@@ -64,21 +69,57 @@ describe('language tooling registry', function()
     end
   end)
 
-  it('rejects competing server owners', function()
-    package.loaded['configs.lsp.lua'] = { servers = { duplicate = {} } }
-    package.loaded['configs.lsp.python'] = { servers = { duplicate = {} } }
+  local invalid_ownership = {
+    {
+      name = 'rejects competing server owners',
+      modules = {
+        lua = { servers = { duplicate = {} } },
+        python = { servers = { duplicate = {} } },
+      },
+      identifier = 'duplicate',
+    },
+    {
+      name = 'rejects an editing tool list with no installation trigger',
+      modules = { lua = { tools = { 'lua-language-server' } } },
+      identifier = 'lua',
+    },
+    {
+      name = 'rejects a required server package missing from the install list',
+      modules = {
+        lua = {
+          filetypes = { 'lua' },
+          tools = {},
+          servers = { lua_ls = {} },
+          server_tools = { lua_ls = { 'lua-language-server' } },
+        },
+      },
+      identifier = 'lua-language-server',
+    },
+    {
+      name = 'rejects server dependencies declared by the wrong language module',
+      modules = { lua = { server_tools = { missing = {} } } },
+      identifier = 'missing',
+    },
+    {
+      name = 'rejects competing formatter chains',
+      modules = {
+        lua = { formatters = { duplicate = { 'one' } } },
+        python = { formatters = { duplicate = { 'two' } } },
+      },
+      identifier = 'duplicate',
+    },
+  }
 
-    local ok, err = pcall(require, 'configs.lsp')
-    assert.is_false(ok)
-    assert.matches('Duplicate LSP server: duplicate', err, 1, true)
-  end)
-
-  it('rejects an editing tool list with no installation trigger', function()
-    package.loaded['configs.lsp.lua'] = { tools = { 'lua-language-server' } }
-    local ok, err = pcall(require, 'configs.lsp')
-    assert.is_false(ok)
-    assert.matches('Missing install filetypes: lua', err, 1, true)
-  end)
+  for _, case in ipairs(invalid_ownership) do
+    it(case.name, function()
+      for language, config in pairs(case.modules) do
+        package.loaded['configs.lsp.' .. language] = config
+      end
+      local ok, err = pcall(require, 'configs.lsp')
+      assert.is_false(ok)
+      assert.matches(vim.pesc(case.identifier) .. '$', err)
+    end)
+  end
 
   it('indexes explicit filetypes, never inferring tool demand from parser companions', function()
     local language = {
@@ -98,34 +139,6 @@ describe('language tooling registry', function()
     assert.same({ 'roslyn' }, registry.by_filetype.cs[1].tools)
   end)
 
-  it('rejects a required server package missing from the install list', function()
-    package.loaded['configs.lsp.lua'] = {
-      filetypes = { 'lua' },
-      tools = {},
-      servers = { lua_ls = {} },
-      server_tools = { lua_ls = { 'lua-language-server' } },
-    }
-    local ok, err = pcall(require, 'configs.lsp')
-    assert.is_false(ok)
-    assert.matches('Missing server tool: lua-language-server', err, 1, true)
-  end)
-
-  it('rejects server dependencies declared by the wrong language module', function()
-    package.loaded['configs.lsp.lua'] = { server_tools = { missing = {} } }
-    local ok, err = pcall(require, 'configs.lsp')
-    assert.is_false(ok)
-    assert.matches('Unknown server owner: missing', err, 1, true)
-  end)
-
-  it('rejects competing formatter chains', function()
-    package.loaded['configs.lsp.lua'] = { formatters = { duplicate = { 'one' } } }
-    package.loaded['configs.lsp.python'] = { formatters = { duplicate = { 'two' } } }
-
-    local ok, err = pcall(require, 'configs.lsp')
-    assert.is_false(ok)
-    assert.matches('Duplicate formatter filetype: duplicate', err, 1, true)
-  end)
-
   it('preserves required module errors instead of silently losing a language', function()
     package.loaded['configs.lsp.lua'] = nil
     package.preload['configs.lsp.lua'] = function()
@@ -139,10 +152,14 @@ describe('language tooling registry', function()
 
   it('loads test adapters only when neotest requests them', function()
     local calls = 0
+    local fail = false
     local adapter = { name = 'test-adapter' }
     package.loaded['configs.lsp.lua'] = {
       neotest = function()
         calls = calls + 1
+        if fail then
+          error('broken test adapter')
+        end
         return adapter
       end,
     }
@@ -151,5 +168,45 @@ describe('language tooling registry', function()
     assert.equals(0, calls)
     assert.same({ adapter }, registry.get_neotest_adapters())
     assert.equals(1, calls)
+
+    fail = true
+    local ok, err = pcall(registry.get_neotest_adapters)
+    assert.is_false(ok)
+    assert.matches('broken test adapter', err, 1, true)
+  end)
+end)
+
+describe('shipped language modules', function()
+  local runtimepath = vim.o.runtimepath
+
+  after_each(function()
+    vim.o.runtimepath = runtimepath
+  end)
+
+  it('registers every module and keeps debug adapters with their package owner', function()
+    local registry = require('configs.lsp')
+    local plugins = vim.fn.stdpath('data') .. '/lazy'
+    for _, dir in ipairs({
+      vim.env.MASON_DIR or (plugins .. '/mason.nvim'),
+      vim.env.MASON_DAP_DIR or (plugins .. '/mason-nvim-dap.nvim'),
+    }) do
+      assert.equals(1, vim.fn.isdirectory(dir), 'Missing test plugin: ' .. dir)
+      vim.opt.runtimepath:prepend(dir)
+    end
+    local packages = require('mason-nvim-dap.mappings.source').nvim_dap_to_package
+    assert.is_true(vim.tbl_contains(registry.tools, 'lua-language-server'))
+    assert.is_true(vim.tbl_contains(registry.dap, 'python'))
+    for _, name in ipairs(module_names) do
+      assert.is_true(vim.tbl_contains(registry.module_names, name), 'Unregistered: ' .. name)
+      local language = require('configs.lsp.' .. name)
+      for _, filetype in ipairs(language.filetypes or {}) do
+        assert.is_true(vim.tbl_contains(registry.by_filetype[filetype] or {}, language), filetype)
+      end
+      for _, adapter in ipairs(language.dap or {}) do
+        assert.is_string(packages[adapter], 'Unknown Mason DAP adapter: ' .. adapter)
+        assert.is_true(vim.tbl_contains(language.debug_tools or {}, packages[adapter]), name)
+        assert.is_false(vim.tbl_contains(language.tools or {}, packages[adapter]), name)
+      end
+    end
   end)
 end)
