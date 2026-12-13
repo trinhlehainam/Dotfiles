@@ -19,4 +19,5 @@ while read -r repo revision || [ -n "$repo" ]; do
   git -C "$dir" checkout -q --detach FETCH_HEAD
 done < tests/plugins.lock
 
-make test test-tmux
+make test SPEC=
+make test-tmux

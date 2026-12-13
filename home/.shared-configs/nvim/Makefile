@@ -1,10 +1,26 @@
 .PHONY: test test-tmux test-ci test-tool-install test-plugin-load
 
+# A terminal inside Neovim inherits the parent RPC address in $NVIM.
+NVIM = nvim
+unexport NVIM
+SPEC =
+# Keep paths literal when exporting Make overrides.
+override SPEC := $(value SPEC)
+export SPEC
+# Native Windows Make can launch the executable without a POSIX shell.
+ifneq ($(filter %mingw32,$(MAKE_HOST)),)
+plenary_nvim = "$(value NVIM)"
+else
+export PLENARY_NVIM := $(value NVIM)
+plenary_nvim = "$$PLENARY_NVIM"
+endif
+plenary = $(plenary_nvim) --headless --noplugin -u tests/plenary/minimal_init.lua -c "DotfilesTest $(1)" -c "cquit 1"
+
 test:
-	nvim --headless --noplugin -u tests/plenary/minimal_init.lua -c "PlenaryBustedDirectory tests/plenary/spec/ { minimal_init = 'tests/plenary/minimal_init.lua', sequential = true }"
+	$(call plenary)
 
 test-tmux:
-	nvim --headless --noplugin -u tests/plenary/minimal_init.lua -c "lua require('plenary.busted').run('tests/plenary/integration/tmux_markers_spec.lua')"
+	$(call plenary,tests/plenary/integration/tmux_markers_spec.lua)
 
 test-ci:
 	sh tests/run-ci.sh
