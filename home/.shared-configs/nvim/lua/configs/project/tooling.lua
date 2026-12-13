@@ -463,16 +463,6 @@ local function ensure_lint_overrides(tooling)
 end
 
 ---@param bufnr integer
-function M.ensure_conform_overrides(bufnr)
-  ensure_conform_overrides(get_tooling_settings(bufnr))
-end
-
----@param bufnr integer
-function M.ensure_lint_overrides(bufnr)
-  ensure_lint_overrides(get_tooling_settings(bufnr))
-end
-
----@param bufnr integer
 ---@return string[]
 function M.get_formatters(bufnr)
   local tooling = get_tooling_settings(bufnr)
