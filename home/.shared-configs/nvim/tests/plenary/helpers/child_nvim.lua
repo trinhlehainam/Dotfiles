@@ -129,7 +129,9 @@ local function run(root, opts, staged)
   })
   env.NVIM_APPNAME = nil
   env.NVIM = nil
-  local lazy_dir = env.XDG_DATA_HOME .. '/nvim/lazy/lazy.nvim'
+  local lazy_dir = env.XDG_DATA_HOME
+    .. (vim.fn.has('win32') == 1 and '/nvim-data' or '/nvim')
+    .. '/lazy/lazy.nvim'
   if staged then
     assert(vim.fn.isdirectory(lazy_dir .. '/lua/lazy') == 1, 'staged lazy.nvim is missing')
   else
