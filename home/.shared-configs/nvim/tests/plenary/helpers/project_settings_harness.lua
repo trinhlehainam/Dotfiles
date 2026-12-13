@@ -5,9 +5,7 @@ local M = {}
 local setup_done = false
 local outside_dir
 
-local function join(...)
-  return table.concat({ ... }, '/')
-end
+local join = vim.fs.joinpath
 
 local function ensure_dir(path)
   vim.fn.mkdir(path, 'p')
@@ -152,8 +150,6 @@ function M.reload()
   vim.cmd('ProjectSettingsReload')
 end
 
-function M.join(...)
-  return join(...)
-end
+M.join = join
 
 return M
