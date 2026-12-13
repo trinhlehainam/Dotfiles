@@ -71,7 +71,7 @@ return {
       ---@class dotfiles.DiffviewMainFileLike
       ---@field bufnr integer
       ---@class dotfiles.DiffviewMainWinLike
-      ---@field id integer
+      ---@field id? integer
       ---@field file dotfiles.DiffviewMainFileLike
       ---@class dotfiles.DiffviewLayoutLike
       ---@field get_main_win fun(self: dotfiles.DiffviewLayoutLike): dotfiles.DiffviewMainWinLike
@@ -92,21 +92,15 @@ return {
 
       local ok_lib, diffview_lib = pcall(require, 'diffview.lib')
 
-      -- Runtime layout instance for the active Diffview tab.
-      ---@return dotfiles.DiffviewLayoutLike|nil
-      local function current_layout()
-        if not ok_lib then
-          return nil
+      ---@param view? dotfiles.DiffviewViewLike
+      ---@return integer? bufnr
+      ---@return integer? winid
+      local function current_main_buffer(view)
+        local layout = view and view.cur_layout
+        if not layout and ok_lib then
+          local current_view = diffview_lib.get_current_view()
+          layout = current_view and current_view.cur_layout
         end
-
-        local view = diffview_lib.get_current_view()
-        return view and view.cur_layout or nil
-      end
-
-      ---@param view? { cur_layout?: dotfiles.DiffviewLayoutLike }
-      ---@return integer|nil
-      local function current_main_bufnr(view)
-        local layout = view and view.cur_layout or current_layout()
         if not layout then
           return nil
         end
@@ -123,7 +117,7 @@ return {
           return nil
         end
 
-        return main_buf
+        return main_buf, main_win.id
       end
 
       ---@type integer|nil
@@ -140,9 +134,9 @@ return {
         diffview_codelens_bufnr = nil
       end
 
-      ---@param view? { cur_layout?: dotfiles.DiffviewLayoutLike }
+      ---@param view? dotfiles.DiffviewViewLike
       local function sync_diffview_codelens(view)
-        local main_buf = current_main_bufnr(view)
+        local main_buf = current_main_buffer(view)
         if diffview_codelens_bufnr == main_buf then
           return
         end
@@ -183,24 +177,8 @@ return {
       -- Use main side encoding as the fast/explicit signal for cp932 conversion.
       ---@return boolean
       local function is_main_sjis()
-        local layout = current_layout()
-        if not layout then
-          return false
-        end
-
-        local ok_main, main_win = pcall(function()
-          return layout:get_main_win()
-        end)
-        if not ok_main or not main_win then
-          return false
-        end
-
-        local main_buf = main_win.file and main_win.file.bufnr
-        if not main_buf or not vim.api.nvim_buf_is_valid(main_buf) then
-          return false
-        end
-
-        return is_sjis_fenc(vim.bo[main_buf].fileencoding)
+        local main_buf = current_main_buffer()
+        return main_buf ~= nil and is_sjis_fenc(vim.bo[main_buf].fileencoding)
       end
 
       ---@param bufnr integer
@@ -287,16 +265,7 @@ return {
           return
         end
 
-        local layout = current_layout()
-        if not layout then
-          return
-        end
-
-        local ok_main, main_win = pcall(function()
-          return layout:get_main_win()
-        end)
-        local main_buf = ok_main and main_win and main_win.file and main_win.file.bufnr or nil
-        local target_win = ok_main and main_win and main_win.id or nil
+        local main_buf, target_win = current_main_buffer()
         -- Run once when the main diff buffer becomes ready.
         if main_buf ~= bufnr or type(target_win) ~= 'number' then
           return
@@ -368,48 +337,15 @@ return {
     config = function(_, opts)
       require('gitsigns').setup(opts)
 
-      -- Workaround: :Gitsigns blame uses scrollbind which can't account for visual
-      -- offset lines (floating overlays, virtual text). Temporarily disable these
-      -- plugins during blame.
+      -- Temporarily disable treesitter-context because blame's scrollbind
+      -- cannot account for its floating overlays.
       -- Refs: gitsigns#368, nvim-treesitter-context#579
-
-      ---@class dotfiles.GitsignsBlameOffsetPlugin
-      ---@field name string Module name for require()
-      ---@field module table? Loaded module reference (nil until loaded)
-      ---@field is_active fun(m: table): boolean Check if plugin is currently active
-      ---@field disable fun(m: table) Disable the plugin
-      ---@field enable fun(m: table) Re-enable the plugin
-      ---@field was_active boolean State before blame opened
-
-      ---@type dotfiles.GitsignsBlameOffsetPlugin[]
-      local offset_plugins = {
-        {
-          name = 'treesitter-context',
-          is_active = function(m)
-            return m.enabled()
-          end,
-          disable = function(m)
-            m.disable()
-          end,
-          enable = function(m)
-            m.enable()
-          end,
-          was_active = false,
-        },
-      }
-
-      local loaded = {}
-      for _, p in ipairs(offset_plugins) do
-        local ok, module = pcall(require, p.name)
-        if ok then
-          p.module = module
-          table.insert(loaded, p)
-        end
-      end
-      if #loaded == 0 then
+      local ok_context, context = pcall(require, 'treesitter-context')
+      if not ok_context then
         return
       end
 
+      local context_was_enabled = false
       local blame_count = 0
       local source_win = nil
       local source_buf = nil
@@ -482,15 +418,6 @@ return {
         end
       end
 
-      --- Restore plugins to their previous state
-      local function restore_plugins()
-        for _, p in ipairs(loaded) do
-          if p.was_active then
-            p.enable(p.module)
-          end
-        end
-      end
-
       --- Clean up all source-related autocmds
       local function cleanup_source_aucmds()
         if source_win_aucmd then
@@ -507,7 +434,7 @@ return {
         end
       end
 
-      --- Run function in source window context (needed for buffer-local plugins like lensline)
+      --- Run function in the source window.
       ---@param fn fun()
       local function in_source_win(fn)
         if source_win and vim.api.nvim_win_is_valid(source_win) then
@@ -517,10 +444,7 @@ return {
         end
       end
 
-      --- Restore offset plugins and clear all state.
-      ---
-      --- We restore in the source window context when possible because some plugins
-      --- refresh based on the current window/buffer.
+      --- Restore treesitter-context and clear blame state.
       local function restore_and_reset()
         -- Multiple blame windows can exist; restore only when the session is active.
         if blame_count <= 0 then
@@ -530,7 +454,11 @@ return {
         if source_buf and vim.api.nvim_buf_is_valid(source_buf) then
           lsp_codelens.clear_context(source_buf, 'gitsigns_blame')
         end
-        in_source_win(restore_plugins)
+        in_source_win(function()
+          if context_was_enabled then
+            context.enable()
+          end
+        end)
         blame_count = 0
         source_win = nil
         source_buf = nil
@@ -549,11 +477,9 @@ return {
               lsp_codelens.set_context(source_buf, 'gitsigns_blame', 'eol')
             end
             in_source_win(function()
-              for _, p in ipairs(loaded) do
-                p.was_active = p.is_active(p.module)
-                if p.was_active then
-                  p.disable(p.module)
-                end
+              context_was_enabled = context.enabled()
+              if context_was_enabled then
+                context.disable()
               end
             end)
 
