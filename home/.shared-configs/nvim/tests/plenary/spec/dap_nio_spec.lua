@@ -57,8 +57,11 @@ describe('first-use Rust debugging inside neotest tasks', function()
   end)
 
   it('starts one session when F5 is pressed twice during installation', function()
-    local key = dofile(vim.g.project_settings_test_repo_root .. '/lua/plugins/nvim-dap.lua').keys[1]
-    assert.equals('<F5>', key[1])
+    local spec = dofile(vim.g.project_settings_test_repo_root .. '/lua/plugins/nvim-dap.lua')
+    local key = vim.iter(spec.keys):find(function(binding)
+      return binding[1] == '<F5>'
+    end)
+    assert.is_table(key, 'Missing <F5> binding')
     local launches = 0
     dap.attach = function()
       launches = launches + 1
