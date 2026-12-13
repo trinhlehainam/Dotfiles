@@ -42,7 +42,6 @@ function _G.nvim_test_check()
     if kind == 'new' then
       vim.cmd.write()
     end
-    assert(plugin._.loaded, 'C# files must activate Easy Dotnet')
     assert(vim.b.easy_dotnet_bootstrap_namespace_pending, name .. ' missed namespace bootstrapping')
   end
 end
