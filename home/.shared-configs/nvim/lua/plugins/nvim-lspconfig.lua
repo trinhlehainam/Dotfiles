@@ -32,8 +32,6 @@ return { -- Main LSP Configuration
         })
       end,
     },
-    'WhoIsSethDaniel/mason-tool-installer.nvim',
-
     -- Useful status updates for LSP
     { 'j-hui/fidget.nvim', opts = {} },
 
