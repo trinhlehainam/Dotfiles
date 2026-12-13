@@ -1,510 +1,324 @@
 local codelens = require('utils.lsp_codelens')
-
 local Methods = vim.lsp.protocol.Methods
-local namespace = 'dotfiles.lsp.codelens'
+local api = vim.api
+local namespace = api.nvim_get_namespaces()['dotfiles.lsp.codelens']
 local augroup = 'dotfiles-lsp-codelens'
 
-local function wait_for(message, predicate, timeout)
-  local ok = vim.wait(timeout or 1000, function()
-    local status, done = pcall(predicate)
-    return status and done
-  end, 10, false)
-
-  if not ok then
-    error(message)
-  end
+local function lens(line, column, title, id)
+  local position = { line = line, character = column }
+  return {
+    range = { start = position, ['end'] = position },
+    command = title and { title = title },
+    data = id and { id = id },
+  }
 end
 
-local function make_buf(lines)
-  local bufnr = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-  return bufnr
+local function eol(text)
+  return { placement = 'eol', text = '  ' .. text }
 end
 
-local function join_chunks(chunks)
-  local parts = {}
-
-  for _, chunk in ipairs(chunks or {}) do
-    parts[#parts + 1] = chunk[1]
-  end
-
-  return table.concat(parts)
-end
-
-local function get_rendered_rows(bufnr)
-  local ns = vim.api.nvim_get_namespaces()[namespace]
-  local extmarks = vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })
+local function rendered_rows(bufnr)
   local rows = {}
-
-  for _, extmark in ipairs(extmarks) do
-    local details = extmark[4]
-    if details.virt_text then
-      rows[extmark[2]] = {
-        placement = 'eol',
-        text = join_chunks(details.virt_text),
-      }
-    elseif details.virt_lines and details.virt_lines[1] then
-      rows[extmark[2]] = {
-        placement = 'above',
-        text = join_chunks(details.virt_lines[1]),
-      }
-    end
+  for _, mark in ipairs(api.nvim_buf_get_extmarks(bufnr, namespace, 0, -1, { details = true })) do
+    local details = mark[4]
+    local chunks = details.virt_text or (details.virt_lines or {})[1] or {}
+    rows[mark[2]] = {
+      placement = details.virt_text_pos,
+      text = table.concat(vim.tbl_map(function(chunk)
+        return chunk[1]
+      end, chunks)),
+    }
   end
-
   return rows
 end
 
 describe('utils.lsp_codelens', function()
-  local original_get_client_by_id
-  local original_get_clients
-  local original_enable
-  local buffers
-  local clients
-  local enable_calls
+  local original, bufnr, clients, toggles
 
   before_each(function()
-    original_get_client_by_id = vim.lsp.get_client_by_id
-    original_get_clients = vim.lsp.get_clients
-    original_enable = vim.lsp.codelens.enable
-
-    buffers = {}
-    clients = {}
-    enable_calls = {}
-
+    original = {
+      get_client = vim.lsp.get_client_by_id,
+      get_clients = vim.lsp.get_clients,
+      enable = vim.lsp.codelens.enable,
+      range = vim.range.lsp,
+      extmark = api.nvim_buf_set_extmark,
+    }
+    bufnr = api.nvim_create_buf(false, true)
+    clients, toggles = {}, {}
     vim.lsp.get_client_by_id = function(id)
       return clients[id]
     end
-
     vim.lsp.get_clients = function(filter)
-      local bufnr = filter and filter.bufnr or nil
-      local matched = {}
-
-      for _, client in pairs(clients) do
-        if bufnr == nil or client._bufnr == bufnr then
-          matched[#matched + 1] = client
-        end
-      end
-
-      table.sort(matched, function(a, b)
-        return a.id < b.id
-      end)
-      return matched
+      return filter.bufnr == bufnr and clients or {}
     end
-
-    vim.lsp.codelens.enable = function(enable, filter)
-      enable_calls[#enable_calls + 1] = {
-        enable = enable,
-        bufnr = filter and filter.bufnr or nil,
-      }
+    vim.lsp.codelens.enable = function(enabled, filter)
+      assert.equals(bufnr, filter.bufnr)
+      toggles[#toggles + 1] = enabled
     end
   end)
 
   after_each(function()
-    vim.lsp.get_client_by_id = original_get_client_by_id
-    vim.lsp.get_clients = original_get_clients
-    vim.lsp.codelens.enable = original_enable
-
-    for _, bufnr in ipairs(buffers) do
+    vim.lsp.get_client_by_id = original.get_client
+    vim.lsp.get_clients = original.get_clients
+    vim.lsp.codelens.enable = original.enable
+    vim.range.lsp = original.range
+    api.nvim_buf_set_extmark = original.extmark
+    if api.nvim_buf_is_valid(bufnr) then
       codelens.detach_all(bufnr)
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
-      end
+      api.nvim_buf_delete(bufnr, { force = true })
     end
   end)
 
-  it('renders eol virtual text aggregated across clients when a context is active', function()
-    local bufnr = make_buf({ 'local value = 1', 'return value' })
-    table.insert(buffers, bufnr)
-
-    clients[1] = {
-      id = 1,
-      _bufnr = bufnr,
-      offset_encoding = 'utf-16',
+  local function add_client(request, encoding, resolve)
+    local id = #clients + 1
+    clients[id] = {
+      id = id,
+      offset_encoding = encoding or 'utf-16',
       supports_method = function(_, method)
         return method == Methods.textDocument_codeLens
+          or (resolve and method == Methods.codeLens_resolve)
       end,
-      request = function(_, _, _, callback)
-        callback(nil, {
-          {
-            range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-            command = { title = '3 References' },
-          },
-        })
-      end,
+      request = request,
     }
+  end
 
-    clients[2] = {
-      id = 2,
-      _bufnr = bufnr,
-      offset_encoding = 'utf-16',
-      supports_method = function(_, method)
-        return method == Methods.textDocument_codeLens
-      end,
-      request = function(_, _, _, callback)
-        callback(nil, {
-          {
-            range = { start = { line = 0, character = 6 }, ['end'] = { line = 0, character = 6 } },
-            command = { title = '1 Implementation' },
-          },
-          {
-            range = { start = { line = 1, character = 0 }, ['end'] = { line = 1, character = 0 } },
-            command = { title = 'Run Test' },
-          },
-        })
-      end,
-    }
-
+  local function attach()
     codelens.set_context(bufnr, 'diffview', 'eol')
+  end
 
-    wait_for('expected aggregated eol codelens render', function()
-      local rows = get_rendered_rows(bufnr)
-      return rows[0]
-        and rows[0].placement == 'eol'
-        and rows[0].text == '  3 References | 1 Implementation'
-        and rows[1]
-        and rows[1].placement == 'eol'
-        and rows[1].text == '  Run Test'
+  local function wait_for_rows(expected)
+    assert.is_true(
+      vim.wait(1000, function()
+        return vim.deep_equal(expected, rendered_rows(bufnr))
+      end, 10),
+      vim.inspect({ expected = expected, actual = rendered_rows(bufnr) })
+    )
+  end
+
+  local function drain_schedule()
+    local drained = false
+    vim.schedule(function()
+      drained = true
     end)
+    assert.is_true(
+      vim.wait(1000, function()
+        return drained
+      end, 10),
+      'expected scheduled render work to drain'
+    )
+  end
 
-    assert.is_true(codelens.is_active(bufnr))
-    assert.same({
-      {
-        client_id = 1,
-        lens = {
-          range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-          command = { title = '3 References' },
-        },
-      },
-      {
-        client_id = 2,
-        lens = {
-          range = { start = { line = 0, character = 6 }, ['end'] = { line = 0, character = 6 } },
-          command = { title = '1 Implementation' },
-        },
-      },
-      {
-        client_id = 2,
-        lens = {
-          range = { start = { line = 1, character = 0 }, ['end'] = { line = 1, character = 0 } },
-          command = { title = 'Run Test' },
-        },
-      },
-    }, codelens.get({ bufnr = bufnr }))
+  local function queue_requests()
+    local replies = {}
+    add_client(function(_, method, _, reply)
+      assert.equals(Methods.textDocument_codeLens, method)
+      replies[#replies + 1] = reply
+    end)
+    return replies
+  end
 
-    assert.same({
-      {
-        enable = false,
-        bufnr = bufnr,
-      },
-    }, enable_calls)
-  end)
+  local function event(name)
+    api.nvim_exec_autocmds(name, { buffer = bufnr })
+  end
 
   it(
-    'stacks contexts without new requests and re-enables built-in codelens on final clear',
+    'renders joined rows sorted by byte column and title across clients, and filters the cache',
     function()
-      local bufnr = make_buf({ 'local value = 1' })
-      table.insert(buffers, bufnr)
-
-      local request_count = 0
-      clients[1] = {
-        id = 1,
-        _bufnr = bufnr,
-        offset_encoding = 'utf-16',
-        supports_method = function(_, method)
-          return method == Methods.textDocument_codeLens
-        end,
-        request = function(_, _, _, callback)
-          request_count = request_count + 1
-          callback(nil, {
-            {
-              range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-              command = { title = 'Lens Title' },
-            },
-          })
-        end,
-      }
-
-      codelens.set_context(bufnr, 'diffview', 'eol')
-
-      wait_for('expected initial eol codelens', function()
-        local row = get_rendered_rows(bufnr)[0]
-        return row and row.placement == 'eol' and row.text == '  Lens Title'
+      api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'a😀bc', 'return value' })
+      local start = lens(0, 0, 'Start')
+      local zebra = lens(0, 3, '  Zebra  ')
+      local alpha = lens(0, 5, 'Alpha')
+      local run = lens(1, 0, 'Run Test')
+      add_client(function(_, _, _, reply)
+        reply(nil, { zebra, start })
       end)
-      assert.equals(1, request_count)
+      add_client(function(_, _, _, reply)
+        reply(nil, { run, alpha })
+      end, 'utf-8')
 
-      codelens.set_context(bufnr, 'gitsigns_blame', 'eol')
-      local row = get_rendered_rows(bufnr)[0]
-      assert.same({ placement = 'eol', text = '  Lens Title' }, row)
-      assert.equals(1, request_count)
-      assert.same({
-        {
-          enable = false,
-          bufnr = bufnr,
-        },
-      }, enable_calls)
+      attach()
 
-      codelens.clear_context(bufnr, 'diffview')
-      row = get_rendered_rows(bufnr)[0]
-      assert.same({ placement = 'eol', text = '  Lens Title' }, row)
-      assert.equals(1, request_count)
-      assert.same({
-        {
-          enable = false,
-          bufnr = bufnr,
-        },
-      }, enable_calls)
-
-      codelens.clear_context(bufnr, 'gitsigns_blame')
-
-      assert.same({}, get_rendered_rows(bufnr))
-      assert.same({
-        {
-          enable = false,
-          bufnr = bufnr,
-        },
-        {
-          enable = true,
-          bufnr = bufnr,
-        },
-      }, enable_calls)
+      wait_for_rows({ [0] = eol('Start | Alpha | Zebra'), [1] = eol('Run Test') })
+      local expected = {
+        { client_id = 1, lens = start },
+        { client_id = 1, lens = zebra },
+        { client_id = 2, lens = alpha },
+        { client_id = 2, lens = run },
+      }
+      assert.is_true(codelens.is_active(bufnr))
+      assert.same(expected, codelens.get({ bufnr = bufnr }))
+      assert.same({ expected[3], expected[4] }, codelens.get({ bufnr = bufnr, client_id = 2 }))
+      assert.same({ false }, toggles)
     end
   )
 
-  it('clears while editing and ignores stale responses from older refreshes', function()
-    local bufnr = make_buf({ 'local value = 1' })
-    table.insert(buffers, bufnr)
+  it('stacks contexts and restores native codelens only after the last owner clears', function()
+    local replies = queue_requests()
+    attach()
+    replies[1](nil, { lens(0, 0, 'Lens Title') })
+    local expected = { [0] = eol('Lens Title') }
+    wait_for_rows(expected)
 
-    local request_count = 0
-    local first_callback
+    codelens.set_context(bufnr, 'gitsigns_blame', 'eol')
+    assert.same(expected, rendered_rows(bufnr))
+    codelens.clear_context(bufnr, 'diffview')
+    assert.same(expected, rendered_rows(bufnr))
 
-    clients[1] = {
-      id = 1,
-      _bufnr = bufnr,
-      offset_encoding = 'utf-16',
-      supports_method = function(_, method)
-        return method == Methods.textDocument_codeLens
-      end,
-      request = function(_, _, _, callback)
-        request_count = request_count + 1
-        if request_count == 1 then
-          first_callback = callback
-          return
-        end
-
-        callback(nil, {
-          {
-            range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-            command = { title = 'Fresh Lens' },
-          },
-        })
-      end,
-    }
-
-    codelens.set_context(bufnr, 'diffview', 'eol')
-
-    vim.api.nvim_exec_autocmds('InsertEnter', { buffer = bufnr })
-    assert.same({}, get_rendered_rows(bufnr))
-
-    vim.api.nvim_exec_autocmds('InsertLeave', { buffer = bufnr })
-
-    wait_for('expected fresh codelens after insert leave', function()
-      local row = get_rendered_rows(bufnr)[0]
-      return row and row.placement == 'eol' and row.text == '  Fresh Lens'
-    end)
-
-    first_callback(nil, {
-      {
-        range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-        command = { title = 'Stale Lens' },
-      },
-    })
-
-    local row = get_rendered_rows(bufnr)[0]
-    assert.same({ placement = 'eol', text = '  Fresh Lens' }, row)
+    codelens.clear_context(bufnr, 'gitsigns_blame')
+    assert.same({}, rendered_rows(bufnr))
+    assert.equals(1, #replies)
+    assert.same({ false, true }, toggles)
   end)
 
-  it('resolves unresolved lenses before rendering their titles', function()
-    local bufnr = make_buf({ 'function demo() end' })
-    table.insert(buffers, bufnr)
+  it('clears for both insert events, refreshes on exit and rejects the old response', function()
+    local replies = queue_requests()
+    attach()
+    replies[1](nil, { lens(0, 0, 'Initial Lens') })
+    wait_for_rows({ [0] = eol('Initial Lens') })
 
-    clients[1] = {
-      id = 1,
-      _bufnr = bufnr,
-      offset_encoding = 'utf-16',
-      supports_method = function(_, method)
-        return method == Methods.textDocument_codeLens or method == Methods.codeLens_resolve
-      end,
-      request = function(_, method, params, callback)
-        if method == Methods.textDocument_codeLens then
-          callback(nil, {
-            {
-              range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-              data = { id = 'unresolved' },
-            },
-          })
-          return
-        end
+    event('BufWritePost')
+    event('InsertEnter')
+    assert.same({}, rendered_rows(bufnr))
+    event('InsertLeave')
+    replies[3](nil, { lens(0, 0, 'Fresh Lens') })
+    local fresh = { [0] = eol('Fresh Lens') }
+    wait_for_rows(fresh)
 
-        assert.same({ id = 'unresolved' }, params.data)
-        vim.schedule(function()
-          callback(
-            nil,
-            vim.tbl_deep_extend('force', params, {
-              command = { title = 'Resolved Lens' },
-            })
-          )
-        end)
-      end,
-    }
+    replies[2](nil, { lens(0, 0, 'Stale Lens') })
+    drain_schedule()
+    assert.same(fresh, rendered_rows(bufnr))
 
-    codelens.set_context(bufnr, 'diffview', 'eol')
-
-    wait_for('expected resolved codelens title', function()
-      local row = get_rendered_rows(bufnr)[0]
-      return row and row.placement == 'eol' and row.text == '  Resolved Lens'
-    end)
+    event('TextChangedI')
+    assert.same({}, rendered_rows(bufnr))
+    assert.is_false(
+      vim.wait(300, function()
+        return #replies > 3
+      end, 10),
+      'insert edits must leave rows clear without refreshing'
+    )
   end)
 
-  it('coalesces multiple resolve callbacks into one render pass per tick', function()
-    local bufnr = make_buf({ 'function demo() end' })
-    table.insert(buffers, bufnr)
+  it(
+    'rejects a changedtick mismatch and debounces normal edits until insert cancels the timer',
+    function()
+      local replies = queue_requests()
+      attach()
+      api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'changed' })
+      replies[1](nil, { lens(0, 0, 'Stale Lens') })
+      drain_schedule()
+      assert.same({}, rendered_rows(bufnr))
+      assert.same({}, codelens.get({ bufnr = bufnr }))
 
-    local original_set_extmark = vim.api.nvim_buf_set_extmark
-    local extmark_calls = 0
-    vim.api.nvim_buf_set_extmark = function(...)
-      extmark_calls = extmark_calls + 1
-      return original_set_extmark(...)
+      event('TextChanged')
+      event('TextChanged')
+      assert.equals(1, #replies)
+      assert.is_true(
+        vim.wait(1000, function()
+          return #replies > 1
+        end, 10),
+        'expected debounced code lenses'
+      )
+      replies[2](nil, { lens(0, 0, 'After Edit') })
+      wait_for_rows({ [0] = eol('After Edit') })
+
+      event('TextChanged')
+      assert.same({}, rendered_rows(bufnr))
+      event('InsertEnter')
+      assert.is_false(
+        vim.wait(300, function()
+          return #replies > 2
+        end, 10),
+        'expected a single refresh and cancellation on insert'
+      )
+    end
+  )
+
+  it('renders progressive resolves and coalesces callbacks in the same tick', function()
+    local unresolved = { lens(0, 0, nil, 'a'), lens(0, 1, nil, 'b'), lens(0, 2, nil, 'c') }
+    local replies, writes = {}, 0
+    api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'function demo() end' })
+    add_client(function(_, method, params, reply)
+      if method == Methods.textDocument_codeLens then
+        reply(nil, unresolved)
+      else
+        assert.equals(Methods.codeLens_resolve, method)
+        assert.same(unresolved[params.range.start.character + 1], params)
+        replies[params.data.id] = reply
+      end
+    end, nil, true)
+    api.nvim_buf_set_extmark = function(buf, ns, ...)
+      if buf == bufnr and ns == namespace then
+        writes = writes + 1
+      end
+      return original.extmark(buf, ns, ...)
     end
 
-    clients[1] = {
-      id = 1,
-      _bufnr = bufnr,
-      offset_encoding = 'utf-16',
-      supports_method = function(_, method)
-        return method == Methods.textDocument_codeLens or method == Methods.codeLens_resolve
-      end,
-      request = function(_, method, params, callback)
-        if method == Methods.textDocument_codeLens then
-          callback(nil, {
-            {
-              range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-              data = { id = 'a' },
-            },
-            {
-              range = { start = { line = 0, character = 5 }, ['end'] = { line = 0, character = 5 } },
-              data = { id = 'b' },
-            },
-          })
-          return
+    attach()
+    drain_schedule()
+    assert.same({}, rendered_rows(bufnr))
+    replies.a(nil, lens(0, 0, 'Lens A'))
+    wait_for_rows({ [0] = eol('Lens A') })
+    replies.b(nil, lens(0, 1, 'Lens B'))
+    replies.c(nil, lens(0, 2, 'Lens C'))
+    wait_for_rows({ [0] = eol('Lens A | Lens B | Lens C') })
+    assert.equals(2, writes)
+  end)
+
+  it(
+    'skips invalid rows and blank titles, and falls back to the raw column on conversion failure',
+    function()
+      api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'a😀b' })
+      local precise = lens(0, 3, 'After Emoji')
+      local fallback = lens(0, 3, 'Fallback')
+      vim.range.lsp = function(buf, range, encoding)
+        if range == fallback.range then
+          error('conversion unavailable')
         end
-
-        vim.schedule(function()
-          callback(
-            nil,
-            vim.tbl_deep_extend('force', params, {
-              command = { title = params.data.id == 'a' and 'Lens A' or 'Lens B' },
-            })
-          )
-        end)
-      end,
-    }
-
-    local ok, err = pcall(function()
-      codelens.set_context(bufnr, 'diffview', 'eol')
-
-      wait_for('expected coalesced resolved codelens render', function()
-        local row = get_rendered_rows(bufnr)[0]
-        return row and row.placement == 'eol' and row.text == '  Lens A | Lens B'
+        return original.range(buf, range, encoding)
+      end
+      add_client(function(_, _, _, reply)
+        reply(nil, { lens(5, 0, 'Out of Range'), lens(0, 0, '  '), precise, fallback })
       end)
 
-      assert.equals(1, extmark_calls)
-    end)
+      attach()
 
-    vim.api.nvim_buf_set_extmark = original_set_extmark
-    if not ok then
-      error(err)
+      wait_for_rows({ [0] = eol('Fallback | After Emoji') })
     end
-  end)
+  )
 
-  it('ignores invalid rows from LSP data while keeping valid rows', function()
-    local bufnr = make_buf({ 'return value' })
-    table.insert(buffers, bufnr)
-
-    clients[1] = {
-      id = 1,
-      _bufnr = bufnr,
-      offset_encoding = 'utf-16',
-      supports_method = function(_, method)
-        return method == Methods.textDocument_codeLens
-      end,
-      request = function(_, _, _, callback)
-        callback(nil, {
-          {
-            range = { start = { line = 5, character = 0 }, ['end'] = { line = 5, character = 0 } },
-            command = { title = 'Out of Range' },
-          },
-          {
-            range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-            command = { title = 'Valid Lens' },
-          },
-        })
-      end,
-    }
-
-    codelens.set_context(bufnr, 'diffview', 'eol')
-
-    wait_for('expected valid codelens render for in-range row only', function()
-      local rows = get_rendered_rows(bufnr)
-      return rows[0]
-        and rows[0].placement == 'eol'
-        and rows[0].text == '  Valid Lens'
-        and rows[5] == nil
-    end)
-  end)
-
-  it('cleans up extmarks and autocmds when the final context clears', function()
-    local bufnr = make_buf({ 'return 1' })
-    table.insert(buffers, bufnr)
-
-    clients[1] = {
-      id = 1,
-      _bufnr = bufnr,
-      offset_encoding = 'utf-16',
-      supports_method = function(_, method)
-        return method == Methods.textDocument_codeLens
-      end,
-      request = function(_, _, _, callback)
-        callback(nil, {
-          {
-            range = { start = { line = 0, character = 0 }, ['end'] = { line = 0, character = 0 } },
-            command = { title = 'Detached Lens' },
-          },
-        })
-      end,
-    }
-
-    codelens.set_context(bufnr, 'diffview', 'eol')
-
-    wait_for('expected initial codelens render', function()
-      local row = get_rendered_rows(bufnr)[0]
-      return row and row.placement == 'eol' and row.text == '  Detached Lens'
-    end)
+  it('cleans extmarks, cache and autocmds on final clear and ignores late replies', function()
+    local replies = queue_requests()
+    attach()
+    replies[1](nil, { lens(0, 0, 'Detached Lens') })
+    wait_for_rows({ [0] = eol('Detached Lens') })
+    codelens.refresh(bufnr)
 
     codelens.clear_context(bufnr, 'diffview')
+    replies[2](nil, { lens(0, 0, 'Late Lens') })
+    drain_schedule()
 
-    assert.same({}, get_rendered_rows(bufnr))
+    assert.same({}, rendered_rows(bufnr))
     assert.is_false(codelens.is_active(bufnr))
     assert.same({}, codelens.get({ bufnr = bufnr }))
-    assert.same({}, vim.api.nvim_get_autocmds({ group = augroup, buffer = bufnr }))
-    assert.same({
-      {
-        enable = false,
-        bufnr = bufnr,
-      },
-      {
-        enable = true,
-        bufnr = bufnr,
-      },
-    }, enable_calls)
+    assert.same({}, api.nvim_get_autocmds({ group = augroup, buffer = bufnr }))
+    assert.same({ false, true }, toggles)
+  end)
+
+  it('cancels a queued refresh on wipe and ignores a reply after the buffer is gone', function()
+    local replies = queue_requests()
+    attach()
+    codelens.schedule_refresh(bufnr)
+    api.nvim_buf_delete(bufnr, { force = true })
+    replies[1](nil, { lens(0, 0, 'Late Lens') })
+
+    assert.is_false(
+      vim.wait(300, function()
+        return #replies > 1
+      end, 10),
+      'a wiped buffer must not send another request'
+    )
+    assert.is_false(codelens.is_active(bufnr))
+    assert.same({}, codelens.get({ bufnr = bufnr }))
+    assert.same({ false }, toggles)
   end)
 end)

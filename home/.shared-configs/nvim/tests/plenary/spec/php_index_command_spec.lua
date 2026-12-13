@@ -1,172 +1,152 @@
-local php = require('configs.lsp.php')
-
-local config = php.servers.intelephense
-local command_name = 'IntelephenseIndexWorkspace'
-
-local function get_upvalue(fn, expected_name)
-  for index = 1, 20 do
-    local name, value = debug.getupvalue(fn, index)
-    if not name then
-      break
-    end
-
-    if name == expected_name then
-      return value
-    end
-  end
-
-  error('missing upvalue: ' .. expected_name)
-end
-
-local function set_upvalue(fn, expected_name, new_value)
-  for index = 1, 20 do
-    local name = debug.getupvalue(fn, index)
-    if not name then
-      break
-    end
-
-    if name == expected_name then
-      debug.setupvalue(fn, index, new_value)
-      return
-    end
-  end
-
-  error('missing upvalue: ' .. expected_name)
-end
-
-local register_commands_once = get_upvalue(config.on_attach, 'register_commands_once')
-local track_active_client_buffer = get_upvalue(config.on_attach, 'track_active_client_buffer')
-local active_clients = get_upvalue(track_active_client_buffer, 'active_clients')
-local on_exit = get_upvalue(config.on_exit, 'fn')
-local unregister_commands = get_upvalue(on_exit, 'unregister_commands')
-
-local function make_client(id, root_dir)
-  local client = {
-    id = id,
-    name = 'intelephense',
-    config = { root_dir = root_dir },
-    stopped = false,
-  }
-
-  function client:supports_method()
-    return false
-  end
-
-  function client:stop(force)
-    assert.is_false(force)
-    self.stopped = true
-  end
-
-  function client:is_stopped()
-    return self.stopped
-  end
-
-  return client
-end
+local config = require('configs.lsp.php').servers.intelephense
+local server = require('intelephense_server')
+local command = 'IntelephenseIndexWorkspace'
 
 describe('configs.lsp.php index command', function()
-  local bufnr
-  local original_get_clients
-  local original_lsp_config
-  local original_schedule
-  local original_start
+  local buffers, sessions
 
-  before_each(function()
-    pcall(vim.api.nvim_del_user_command, command_name)
-    for client_id in pairs(active_clients) do
-      active_clients[client_id] = nil
-    end
-    set_upvalue(register_commands_once, 'commands_registered', false)
+  local function make_buffer(root)
+    local bufnr = vim.api.nvim_create_buf(false, false)
+    vim.api.nvim_buf_set_name(bufnr, vim.fs.joinpath(root, 'source.php'))
+    vim.bo[bufnr].filetype = 'php'
+    buffers[#buffers + 1] = bufnr
+    return bufnr
+  end
 
-    bufnr = vim.api.nvim_create_buf(false, true)
-    vim.api.nvim_set_current_buf(bufnr)
-
-    original_get_clients = vim.lsp.get_clients
-    original_lsp_config = vim.lsp.config
-    original_schedule = vim.schedule
-    original_start = vim.lsp.start
-  end)
+  local function start_client(root, bufnr, base)
+    local client_config =
+      vim.tbl_extend('force', base or vim.lsp.config.intelephense, { root_dir = root })
+    local id = assert(vim.lsp.start(client_config, {
+      bufnr = bufnr,
+      attach = bufnr ~= nil,
+      reuse_client = function()
+        return false
+      end,
+    }))
+    local client = assert(vim.lsp.get_client_by_id(id))
+    assert.is_true(vim.wait(1000, function()
+      return client.initialized
+    end))
+    return client
+  end
 
   after_each(function()
-    vim.lsp.get_clients = original_get_clients
-    vim.lsp.config = original_lsp_config
-    vim.schedule = original_schedule
-    vim.lsp.start = original_start
-
-    pcall(vim.api.nvim_del_user_command, command_name)
-    for client_id in pairs(active_clients) do
-      active_clients[client_id] = nil
-    end
-    set_upvalue(register_commands_once, 'commands_registered', false)
-
-    if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
-      pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+    assert.is_true(vim.wait(1000, function()
+      local pending = false
+      for _, client in ipairs(vim.lsp.get_clients()) do
+        if client.name == 'intelephense' or client.name == 'other-test-server' then
+          client:stop(true)
+          pending = true
+        end
+      end
+      return not pending and vim.fn.exists(':' .. command) == 0
+    end))
+    for _, bufnr in ipairs(buffers) do
+      vim.api.nvim_buf_delete(bufnr, { force = true })
     end
   end)
 
-  it('restarts the Intelephense client attached to the current buffer', function()
-    local attached_client = make_client(9902, '/workspace/current')
-    local other_client = make_client(9903, '/workspace/other')
-    local observed_filter
-    local started_config
+  local function configure(init_options)
+    local transport
+    transport, sessions = server({})
+    buffers = {}
+    vim.lsp.config.intelephense = vim.tbl_extend('force', config, {
+      cmd = transport,
+      init_options = init_options,
+    })
+  end
 
-    vim.lsp.get_clients = function(filter)
-      observed_filter = vim.deepcopy(filter)
-      return filter.bufnr == 0 and { attached_client } or { other_client }
-    end
-    vim.lsp.config = {}
-    vim.lsp.start = function(start_config)
-      started_config = start_config
-    end
+  for _, bang in ipairs({ false, true }) do
+    it(
+      'gracefully restarts the current workspace ' .. (bang and 'with a bang' or 'without a bang'),
+      function()
+        local inherited = { clearCache = not bang, storagePath = 'old-cache', preserve = true }
+        configure(vim.deepcopy(inherited))
+        local root, other_root = vim.fn.tempname(), vim.fn.tempname()
+        local bufnr = make_buffer(root)
+        local original = start_client(root, bufnr)
+        local other = start_client(other_root, make_buffer(other_root))
+        vim.api.nvim_set_current_buf(bufnr)
 
-    config.on_attach(attached_client, bufnr)
-    vim.cmd(command_name)
+        local stop, force_arg = original.stop
+        function original:stop(force)
+          force_arg = force
+          return stop(self, force)
+        end
 
-    assert.same({ bufnr = 0, name = 'intelephense' }, observed_filter)
-    assert.is_true(attached_client.stopped)
-    assert.is_false(other_client.stopped)
-    assert.equals('/workspace/current', started_config.root_dir)
+        vim.cmd(command .. (bang and '!' or ''))
+
+        assert.is_true(
+          vim.wait(1000, function()
+            local clients = vim.lsp.get_clients({ bufnr = bufnr, name = 'intelephense' })
+            return sessions[1].stopped and #clients == 1 and clients[1].id ~= original.id
+          end),
+          'expected shutdown, exit and restart'
+        )
+        assert.is_false(force_arg)
+        assert.is_true(sessions[1].shutdown)
+        assert.is_nil(sessions[1].forced)
+        assert.is_false(other:is_stopped())
+        assert.equals(root, sessions[3].root)
+        assert.same({
+          clearCache = bang,
+          storagePath = vim.fn.stdpath('cache') .. '/intelephense',
+          preserve = true,
+        }, sessions[3].init_options)
+        assert.same(inherited, vim.lsp.config.intelephense.init_options)
+      end
+    )
+  end
+
+  it('leaves both clients running when only a different server is attached here', function()
+    configure()
+    local root, other_root = vim.fn.tempname(), vim.fn.tempname()
+    local php = start_client(root, make_buffer(root))
+    local bufnr = make_buffer(other_root)
+    local other = start_client(other_root, bufnr, { name = 'other-test-server', cmd = server({}) })
+    vim.api.nvim_set_current_buf(bufnr)
+
+    vim.cmd(command)
+
+    assert.is_false(php:is_stopped())
+    assert.is_false(other:is_stopped())
+    assert.equals(1, #sessions)
   end)
 
-  it('explicitly disables inherited cache clearing without a bang', function()
-    local client = make_client(9904, '/workspace/current')
-    local started_config
+  it('keeps the command through replacement and removes it after the last exit', function()
+    configure()
+    assert.equals(0, vim.fn.exists(':' .. command))
+    local root = vim.fn.tempname()
+    local bufnr = make_buffer(root)
+    local original = start_client(root, bufnr)
+    local replacement = start_client(root)
+    assert.equals(2, vim.fn.exists(':' .. command))
 
-    vim.lsp.get_clients = function()
-      return { client }
-    end
-    vim.lsp.config = {
-      intelephense = {
-        init_options = { clearCache = true },
-      },
-    }
-    vim.lsp.start = function(start_config)
-      started_config = start_config
-    end
+    original:stop(true)
+    local before_attach, reattached, cleanup_ran
+    vim.schedule(function()
+      before_attach = vim.fn.exists(':' .. command)
+      reattached = vim.lsp.buf_attach_client(bufnr, replacement.id)
+      vim.schedule(function()
+        cleanup_ran = true
+      end)
+    end)
+    assert.is_true(
+      vim.wait(1000, function()
+        return cleanup_ran and vim.lsp.get_client_by_id(original.id) == nil
+      end),
+      'expected the old client to exit and deferred command cleanup to run'
+    )
+    assert.equals(2, before_attach)
+    assert.is_true(reattached)
+    assert.equals(2, vim.fn.exists(':' .. command))
 
-    config.on_attach(client, bufnr)
-    vim.cmd(command_name)
-
-    assert.is_false(started_config.init_options.clearCache)
-  end)
-
-  it('keeps the command when a replacement client attaches before deferred cleanup', function()
-    local client = make_client(9905, '/workspace/current')
-    local replacement = make_client(9906, '/workspace/current')
-    local scheduled = {}
-
-    config.on_attach(client, bufnr)
-    active_clients[client.id] = nil
-
-    vim.schedule = function(callback)
-      scheduled[#scheduled + 1] = callback
-    end
-    unregister_commands()
-    config.on_attach(replacement, bufnr)
-
-    assert.equals(1, #scheduled)
-    scheduled[1]()
-
-    assert.equals(2, vim.fn.exists(':' .. command_name))
+    replacement:stop(true)
+    assert.is_true(
+      vim.wait(1000, function()
+        return vim.fn.exists(':' .. command) == 0
+      end),
+      'expected the command to disappear after the last exit'
+    )
   end)
 end)

@@ -1,182 +1,101 @@
-local function make_emitter()
-  local listeners = {}
-
-  return {
-    listeners = listeners,
-    on = function(_, event, callback)
-      local callbacks = listeners[event] or {}
-      callbacks[#callbacks + 1] = callback
-      listeners[event] = callbacks
-    end,
-    emit = function(_, event, ...)
-      for _, callback in ipairs(listeners[event] or {}) do
-        callback(...)
-      end
-    end,
-  }
-end
+local codelens = require('utils.lsp_codelens')
+local api = vim.api
 
 describe('plugins.git Diffview CodeLens sync', function()
-  local stubbed_module_names = {
-    'utils.lsp_codelens',
-    'configs.project.options',
-    'neogit',
-    'diffview',
-    'diffview.lib',
-    'plugins.git',
-  }
-  local original_modules
-  local original_keymap_set
-  local created_bufs
-  local hooks
-  local current_view
-  local codelens_calls
+  local modules = { 'neogit', 'diffview', 'diffview.lib', 'plugins.git' }
+  local original, buffers, hooks, current_view
 
-  local function make_buf(name)
-    local bufnr = vim.api.nvim_create_buf(false, true)
-    if name then
-      vim.api.nvim_buf_set_name(bufnr, name)
-    end
-    created_bufs[#created_bufs + 1] = bufnr
+  local function make_buf(path)
+    local bufnr = api.nvim_create_buf(false, true)
+    api.nvim_buf_set_name(bufnr, 'diffview://repo/1/' .. path)
+    buffers[#buffers + 1] = bufnr
     return bufnr
   end
 
-  local function make_view(main_buf)
-    local emitter = make_emitter()
-    local view = {
-      emitter = emitter,
-      cur_layout = {
-        get_main_win = function()
-          return {
-            id = vim.api.nvim_get_current_win(),
-            file = { bufnr = main_buf },
-          }
-        end,
-      },
+  local function make_view(bufnr)
+    local view = { bufnr = bufnr, listeners = {} }
+    view.cur_layout = {
+      get_main_win = function()
+        return { file = { bufnr = view.bufnr } }
+      end,
     }
-
-    return view, emitter
+    view.emitter = {
+      on = function(_, event, callback)
+        assert.equals('file_open_post', event)
+        view.listeners[#view.listeners + 1] = callback
+      end,
+    }
+    return view
   end
 
   before_each(function()
-    original_modules = {}
-    created_bufs = {}
-    hooks = nil
-    current_view = nil
-    codelens_calls = {}
-
-    for _, module_name in ipairs(stubbed_module_names) do
-      original_modules[module_name] = package.loaded[module_name]
-      package.loaded[module_name] = nil
+    original, buffers = {}, {}
+    for _, name in ipairs(modules) do
+      original[name] = package.loaded[name]
     end
-
-    package.loaded['utils.lsp_codelens'] = {
-      set_context = function(bufnr, key, placement)
-        codelens_calls[#codelens_calls + 1] = {
-          fn = 'set_context',
-          bufnr = bufnr,
-          key = key,
-          placement = placement,
-        }
-      end,
-      clear_context = function(bufnr, key)
-        codelens_calls[#codelens_calls + 1] = {
-          fn = 'clear_context',
-          bufnr = bufnr,
-          key = key,
-        }
-      end,
-    }
-    package.loaded['configs.project.options'] = {
-      apply_filetype_settings_for_root = function() end,
-    }
-    package.loaded['neogit'] = {
-      setup = function() end,
-      open = function() end,
-    }
-    package.loaded['diffview'] = {
+    package.loaded['plugins.git'] = nil
+    package.loaded.neogit = { setup = function() end }
+    package.loaded.diffview = {
       setup = function(config)
         hooks = config.hooks
       end,
-      emit = function() end,
     }
     package.loaded['diffview.lib'] = {
       get_current_view = function()
         return current_view
       end,
     }
-
-    original_keymap_set = vim.keymap.set
-    vim.keymap.set = function() end
+    require('plugins.git')[1].config()
   end)
 
   after_each(function()
-    vim.keymap.set = original_keymap_set
-
-    for _, bufnr in ipairs(created_bufs) do
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
-      end
+    for _, bufnr in ipairs(buffers) do
+      codelens.detach_all(bufnr)
+      vim.lsp.codelens.enable(false, { bufnr = bufnr })
+      api.nvim_buf_delete(bufnr, { force = true })
     end
-
-    for _, module_name in ipairs(stubbed_module_names) do
-      package.loaded[module_name] = original_modules[module_name]
+    for _, name in ipairs(modules) do
+      package.loaded[name] = original[name]
     end
   end)
 
-  it('seeds Diffview CodeLens ownership on view_opened', function()
-    local spec = require('plugins.git')[1]
-    spec.config()
-
-    assert.is_table(hooks)
-
-    local buf1 = make_buf('diffview://repo/1/file1')
-    local view = make_view(buf1)
+  it('transfers EOL ownership across files and tabs, leaving other owners intact', function()
+    local first, next_file, other_tab = make_buf('first'), make_buf('next'), make_buf('other')
+    vim.lsp.codelens.enable(true, { bufnr = first })
+    local view, other = make_view(first), make_view(other_tab)
     current_view = view
+    hooks.view_opened(view)
+    assert.is_true(codelens.is_active(first))
+    assert.is_false(vim.lsp.codelens.is_enabled({ bufnr = first }))
 
     hooks.view_opened(view)
+    assert.equals(1, #view.listeners)
+    view.bufnr = next_file
+    view.listeners[1]()
+    assert.is_false(codelens.is_active(first))
+    assert.is_true(vim.lsp.codelens.is_enabled({ bufnr = first }))
+    assert.is_true(codelens.is_active(next_file))
 
-    assert.same({
-      {
-        fn = 'set_context',
-        bufnr = buf1,
-        key = 'diffview',
-        placement = 'eol',
-      },
-    }, codelens_calls)
-  end)
-
-  it('keeps view_enter as a defensive resync when returning to a Diffview tab', function()
-    local spec = require('plugins.git')[1]
-    spec.config()
-
-    assert.is_table(hooks)
-
-    local buf1 = make_buf('diffview://repo/1/file1')
-    local buf2 = make_buf('diffview://repo/1/file2')
-    local view = make_view(buf1)
-    current_view = view
-
-    hooks.view_opened(view)
+    codelens.set_context(next_file, 'gitsigns_blame', 'eol')
     hooks.view_leave()
+    assert.is_true(codelens.is_active(next_file))
+    codelens.clear_context(next_file, 'gitsigns_blame')
+    assert.is_false(codelens.is_active(next_file))
 
-    codelens_calls = {}
-    view.cur_layout.get_main_win = function()
-      return {
-        id = vim.api.nvim_get_current_win(),
-        file = { bufnr = buf2 },
-      }
-    end
+    current_view = other
+    hooks.view_opened(other)
+    assert.equals(1, #other.listeners)
+    assert.is_true(codelens.is_active(other_tab))
+    hooks.view_leave()
+    assert.is_false(codelens.is_active(other_tab))
 
+    current_view = view
+    view.bufnr = first
     hooks.view_enter(view)
-
-    assert.same({
-      {
-        fn = 'set_context',
-        bufnr = buf2,
-        key = 'diffview',
-        placement = 'eol',
-      },
-    }, codelens_calls)
+    assert.is_true(codelens.is_active(first))
+    assert.equals(1, #view.listeners)
+    hooks.view_closed(view)
+    assert.is_false(codelens.is_active(first))
+    assert.is_true(vim.lsp.codelens.is_enabled({ bufnr = first }))
   end)
 end)
