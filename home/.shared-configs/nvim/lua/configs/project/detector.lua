@@ -1,5 +1,4 @@
 local buffer_utils = require('utils.buffer')
-local common = require('utils.common')
 local log = require('utils.log')
 local project_json = require('configs.project.json')
 local vscode_settings = require('configs.project.vscode_settings')
@@ -55,8 +54,7 @@ local function load_files_associations(root)
   if raw ~= nil and type(raw) ~= 'table' then
     warn_ignored('files.associations')
   elseif type(raw) == 'table' then
-    for _, glob in ipairs(common.sorted_keys(raw)) do
-      local filetype = raw[glob]
+    for glob, filetype in vim.spairs(raw) do
       if
         type(glob) == 'string'
         and type(filetype) == 'string'

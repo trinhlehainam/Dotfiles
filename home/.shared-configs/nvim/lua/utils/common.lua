@@ -48,12 +48,4 @@ function M.filetype_keys(filetype)
   return keys
 end
 
----@param tbl table|nil
----@return string[]
-function M.sorted_keys(tbl)
-  local keys = vim.tbl_keys(tbl or {})
-  table.sort(keys)
-  return keys
-end
-
 return M
