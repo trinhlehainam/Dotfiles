@@ -144,18 +144,3 @@ vim.api.nvim_create_autocmd('TextChangedI', {
     end)
   end,
 })
-
--- Installation is separate from startup of an already-provisioned editor.
-package.preload['configs.plugins.mason-tool-installer'] = function()
-  local installer = require('mason-tool-installer')
-  local setup = installer.setup
-  installer.setup = function(opts)
-    opts.run_on_start = false
-    setup(opts)
-  end
-  dofile(vim.fn.stdpath('config') .. '/lua/configs/plugins/mason-tool-installer.lua')
-  installer.setup = setup
-end
-package.preload['mason-nvim-dap.ensure_installed'] = function()
-  return function() end
-end
