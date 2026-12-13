@@ -1,10 +1,7 @@
--- https://medium.com/@nikmas_dev/vscode-neovim-setup-keyboard-centric-powerful-reliable-clean-and-aesthetic-development-582d34297985
--- NOTE: vscode extensions and configurations
 -- https://github.com/vscode-neovim/vscode-neovim
 -- https://github.com/VSpaceCode/vscode-which-key
--- https://stackoverflow.com/a/64786469
--- https://code.visualstudio.com/docs/getstarted/keybindings
 
+-- Apply these after Lazy has loaded any trusted local specs.
 vim.o.spelllang = 'en_us'
 vim.o.spell = false
 
