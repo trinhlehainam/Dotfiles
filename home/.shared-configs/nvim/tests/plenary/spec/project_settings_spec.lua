@@ -1,4 +1,5 @@
 local h = require('project_settings_harness')
+local child = require('child_nvim')
 
 h.setup()
 
@@ -682,7 +683,6 @@ describe('project settings regression', function()
     local settings = h.join(root, '.vscode', 'settings.json')
     local file = h.join(root, 'sample.startupcheck')
     local repo = vim.g.project_settings_test_repo_root
-    local lazy_dir = vim.fn.stdpath('data') .. '/lazy/lazy.nvim'
     local codesettings_dir = vim.g.project_settings_test_codesettings_dir
 
     h.write_json(settings, {
@@ -695,15 +695,13 @@ describe('project settings regression', function()
     local child_init = string.format(
       [[
 local repo = %q
-local lazy_dir = %q
 local codesettings_dir = %q
 local file = %q
 
-vim.cmd('cd ' .. vim.fn.fnameescape(%q))
 vim.opt.runtimepath:prepend(repo)
-vim.opt.runtimepath:prepend(lazy_dir)
 require('configs.bootstrap').setup({
   lazy = {
+    config = dofile(vim.env.NVIM_TEST_RUNNER).lazy_options(),
     specs = {
       {
         dir = codesettings_dir,
@@ -725,34 +723,26 @@ require('configs.bootstrap').setup({
     },
   },
 })
-vim.cmd('edit ' .. vim.fn.fnameescape(file))
-
-local ok = vim.wait(1000, function()
+vim.cmd.edit(file)
+assert(vim.wait(1000, function()
   return vim.bo.filetype == 'php'
-end, 10, false)
-if not ok then
-  error('startup root did not apply file association: ' .. vim.bo.filetype)
-end
+end, 10, false), 'startup root did not apply file association: ' .. vim.bo.filetype)
 
-local messages = vim.api.nvim_exec2('messages', { output = true }).output
-if messages:find('codesettings%%.nvim is unavailable') then
-  error('unexpected startup warning: ' .. messages)
+function _G.nvim_test_check()
+  assert(require('lazy.core.config').plugins['codesettings.nvim']._.loaded)
+  local messages = vim.api.nvim_exec2('messages', { output = true }).output
+  assert(not messages:find('codesettings%%.nvim is unavailable'), 'unexpected startup warning: ' .. messages)
 end
 ]],
       repo,
-      lazy_dir,
       codesettings_dir,
-      file,
-      root
+      file
     )
 
-    local result = h.run_child_nvim({
+    child.run({
       cwd = root,
       init = child_init,
-      args = { '+qa!' },
     })
-
-    assert.equals(0, result.code, result.stderr ~= '' and result.stderr or result.stdout)
   end)
 
   it('skips project bootstrap in vscode sessions without codesettings', function()
@@ -760,7 +750,6 @@ end
     local settings = h.join(root, '.vscode', 'settings.json')
     local file = h.join(root, 'sample.vscodeskip')
     local repo = vim.g.project_settings_test_repo_root
-    local lazy_dir = vim.fn.stdpath('data') .. '/lazy/lazy.nvim'
 
     h.write_json(settings, {
       ['files.associations'] = {
@@ -772,37 +761,32 @@ end
     local child_init = string.format(
       [[
 local repo = %q
-local lazy_dir = %q
 local file = %q
 
 vim.g.vscode = true
-vim.cmd('cd ' .. vim.fn.fnameescape(%q))
 vim.opt.runtimepath:prepend(repo)
-vim.opt.runtimepath:prepend(lazy_dir)
 require('configs.bootstrap').setup({
   lazy = {
+    config = dofile(vim.env.NVIM_TEST_RUNNER).lazy_options(),
     specs = {},
   },
 })
-vim.cmd('edit ' .. vim.fn.fnameescape(file))
+vim.cmd.edit(file)
 
-local messages = vim.api.nvim_exec2('messages', { output = true }).output
-if messages:find('codesettings%%.nvim is unavailable') then
-  error('unexpected vscode warning: ' .. messages)
+function _G.nvim_test_check()
+  assert(vim.bo.filetype ~= 'php', 'VS Code must skip project file associations')
+  assert(vim.fn.exists(':ProjectSettingsReload') == 0, 'VS Code must skip project commands')
+  local messages = vim.api.nvim_exec2('messages', { output = true }).output
+  assert(not messages:find('codesettings%%.nvim is unavailable'), 'unexpected vscode warning: ' .. messages)
 end
 ]],
       repo,
-      lazy_dir,
-      file,
-      root
+      file
     )
 
-    local result = h.run_child_nvim({
+    child.run({
       cwd = root,
       init = child_init,
-      args = { '+qa!' },
     })
-
-    assert.equals(0, result.code, result.stderr ~= '' and result.stderr or result.stdout)
   end)
 end)
