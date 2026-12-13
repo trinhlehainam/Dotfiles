@@ -12,3 +12,14 @@ nvim --headless --noplugin -u tests/plenary/minimal_init.lua \
 ```
 
 For real Mason downloads and a parser build, run `make test-tool-install` with Python, Node/npm, a C compiler and the Tree-sitter CLI installed. Set `NVIM_TEST_PLUGIN_DIR` if your local plugin checkouts live outside the standard lazy.nvim data directory.
+
+Before and after plugin upgrades, run `make test-plugin-load` with a complete disposable Neovim data directory and its matching `lazy-lock.json`. The data directory is the application directory containing `lazy/`, `site/` and any provisioned tools.
+
+```sh
+NVIM_TEST_DATA_DIR=/scratch/data/nvim \
+  NVIM_TEST_LOCKFILE=/scratch/config/nvim/lazy-lock.json make test-plugin-load
+```
+
+The check copies the data and lock to a temporary directory. It redirects absolute links into the copy and rejects broken links or links outside the supplied data directory. It starts the full config in a fixture vault, loads the remaining enabled plugins and reports revisions, load coverage, skipped conditions and warnings.
+
+Source and setup errors and error-level notifications fail the check. It collects callbacks for one second after loading, then reports results before shutdown. Exit handlers and later callbacks are outside this check. Run `make test-ci` separately for the pinned suite.
