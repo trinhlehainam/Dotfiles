@@ -116,7 +116,7 @@ local function ensure_state(bufnr)
     end,
   })
 
-  api.nvim_create_autocmd('InsertEnter', {
+  api.nvim_create_autocmd({ 'InsertEnter', 'TextChangedI' }, {
     buffer = bufnr,
     group = augroup,
     callback = function(args)
@@ -130,14 +130,6 @@ local function ensure_state(bufnr)
     callback = function(args)
       M.clear(args.buf)
       M.schedule_refresh(args.buf)
-    end,
-  })
-
-  api.nvim_create_autocmd('TextChangedI', {
-    buffer = bufnr,
-    group = augroup,
-    callback = function(args)
-      M.clear(args.buf)
     end,
   })
 
@@ -355,16 +347,10 @@ local function refresh_now(bufnr)
 end
 
 ---@param bufnr integer
-local function enable_builtin(bufnr)
+---@param enabled boolean
+local function set_builtin(bufnr, enabled)
   if api.nvim_buf_is_valid(bufnr) then
-    vim.lsp.codelens.enable(true, { bufnr = bufnr })
-  end
-end
-
----@param bufnr integer
-local function disable_builtin(bufnr)
-  if api.nvim_buf_is_valid(bufnr) then
-    vim.lsp.codelens.enable(false, { bufnr = bufnr })
+    vim.lsp.codelens.enable(enabled, { bufnr = bufnr })
   end
 end
 
@@ -481,7 +467,7 @@ function M.set_context(bufnr, key, placement)
   state.contexts[key] = placement
 
   if was_inactive then
-    disable_builtin(bufnr)
+    set_builtin(bufnr, false)
     refresh_now(bufnr)
   else
     render(bufnr, state)
@@ -503,7 +489,7 @@ function M.clear_context(bufnr, key)
   end
 
   M.detach_all(bufnr)
-  enable_builtin(bufnr)
+  set_builtin(bufnr, true)
 end
 
 ---@param bufnr integer
