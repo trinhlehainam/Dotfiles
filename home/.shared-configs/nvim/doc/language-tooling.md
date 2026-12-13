@@ -1,6 +1,6 @@
 # Language tools
 
-Use Neovim 0.12 or later. Open a source file to install its editing tools. Mason installs the tools in the background. Install the language runtime yourself. Parser builds also require a compiler and Tree-sitter CLI. [Parser prerequisites](https://github.com/nvim-treesitter/nvim-treesitter#requirements)
+Use Neovim 0.12 or later. The configuration is tested on 0.12.7 and 0.13.0. Open a source file to install its editing tools. Mason installs the tools in the background. Install the language runtime yourself. Parser builds also require a compiler and Tree-sitter CLI. [Parser prerequisites](https://github.com/nvim-treesitter/nvim-treesitter#requirements)
 
 Opening a supported file requests its tools. Once the required packages are ready, its server attaches to the open buffer. Missing parsers also start highlighting in place. Reopen a file to pick up a grammar installed later for a code fence. Debug adapters for Go, PHP, Python and Rust install on the first debug request.
 
@@ -16,4 +16,6 @@ Biome requires a `biome.json` or `biome.jsonc` file, or an `@biomejs/biome` depe
 | Install or update all configured tools | `:MasonToolsInstall` or `:MasonToolsUpdate` |
 | Update installed parsers | `:TSUpdate` |
 
-If another Neovim instance is installing the same tool, let it finish and reopen the file. Keep your own `lazy-lock.json` for `:Lazy restore`.
+If another Neovim instance is installing the same tool, let it finish and reopen the file.
+
+On an existing install, back up your `lazy-lock.json` before applying plugin pin changes. Run `:Lazy update <plugin>` for each changed pin. Check that the updated lock records the intended revisions and that no unrelated entry changed before running `:Lazy restore`. Reinstalling from an old lock can bring back the previous revisions. [Compatibility pins](../tests/README.md#compatibility-pins)
