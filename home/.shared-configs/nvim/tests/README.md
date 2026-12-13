@@ -17,20 +17,20 @@ make test SPEC=tests/plenary/spec/project_detection_spec.lua NVIM=/path/to/nvim
 
 For real Mason downloads and a parser build, run `make test-tool-install` with Python, Node/npm, a C compiler and the Tree-sitter CLI installed. Set `NVIM_TEST_PLUGIN_DIR` if your local plugin checkouts live outside the standard lazy.nvim data directory.
 
-Before and after plugin upgrades, run `make test-plugin-load` with a complete disposable Neovim data directory and its matching `lazy-lock.json`. The data directory is the application directory containing `lazy/`, `site/` and any provisioned tools.
+Before and after upgrading Neovim or its plugins, run `make test-plugin-load` with the build under test first on `PATH`. Supply a complete disposable Neovim data directory and its matching `lazy-lock.json`. The data directory is the application directory containing `lazy/`, `site/` and any provisioned tools.
 
 ```sh
 NVIM_TEST_DATA_DIR=/scratch/data/nvim \
   NVIM_TEST_LOCKFILE=/scratch/config/nvim/lazy-lock.json make test-plugin-load
 ```
 
-The check copies the data and lock to a temporary directory. It redirects absolute links into the copy and rejects broken links or links outside the supplied data directory. It starts the full config in a fixture vault, loads the remaining enabled plugins and reports revisions, load coverage, skipped conditions and warnings.
+The check copies the data and lock to a temporary directory. It redirects absolute links into the copy and rejects broken links or links outside the supplied data directory. It starts the full config in a fixture vault, checks that the plugin revisions match the lock, loads the remaining enabled plugins and reports load coverage, skipped conditions and warnings.
 
-Source and setup errors and error-level notifications fail the check. It collects callbacks for one second after loading, then reports results before shutdown. Exit handlers and later callbacks are outside this check. Run `make test-ci` separately for the pinned suite.
+Source and setup errors and error-level notifications fail the check. It collects callbacks for one second after loading, then reports results before shutdown. Shutdown, later callbacks, interactive UI, normal lazy-load triggers, VS Code and filetype- or project-specific actions need separate checks. Run `make test-ci` separately for the pinned suite.
 
 ## Compatibility pins
 
 - `barbar.nvim` is pinned to `337ecfadb8bf005050990bf2f624dc4fc828dabd` for its guard around `BufModifiedSet`. Return to a version range once a release tag includes the guard. On 0.13 the spec defers redraws from `OptionSet` for `modified` so a hidden edit keeps the visible buffer highlighted. Running `:BarbarDisable` and then `:BarbarEnable` resets this workaround until the next Neovim start. Remove the delay once upstream handles hidden edits correctly. [Pinned event handling](https://github.com/romgrk/barbar.nvim/blob/337ecfadb8bf005050990bf2f624dc4fc828dabd/lua/barbar/events.lua#L196-L213)
-- `markdown-table-wrap.nvim` is pinned to `d24b66b80ba43f93c1fbc80e9408acc71dc05fcc`. On 0.13 the plugin spec registers `OptionSet` for `modified` and keeps `BufWritePost` as a separate handler. Remove the compatibility hooks after pinning an upstream fix and verifying both Reader activation paths. [Upstream issue](https://github.com/ice345/markdown-table-wrap.nvim/issues/11)
+- `markdown-table-wrap.nvim` is pinned to `d24b66b80ba43f93c1fbc80e9408acc71dc05fcc`. On 0.13 local compatibility hooks register `OptionSet` for `modified` and keep `BufWritePost` as a separate handler. Remove the hooks after pinning an upstream fix for issue #11 and verifying Reader activation from a Markdown file and from a restored session. [Upstream issue #11](https://github.com/ice345/markdown-table-wrap.nvim/issues/11)
 
-Update the plugin spec and its entry in `tests/plugins.lock` together. Run `make test-ci` and `make test-plugin-load` on both builds. [Updating an existing install](../doc/language-tooling.md)
+Update the plugin spec's `commit` and its entry in `tests/plugins.lock` together. Run `make test-ci` and `make test-plugin-load` on both builds. [Updating an existing install](../doc/language-tooling.md)

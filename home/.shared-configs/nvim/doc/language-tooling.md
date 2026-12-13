@@ -14,9 +14,14 @@ Biome requires a `biome.json` or `biome.jsonc` file, or an `@biomejs/biome` depe
 | Retry a failed package | `:MasonInstall <package>`. Reopen the file if needed. For Bash diagnostics, check both `bash-language-server` and `shellcheck`. |
 | Retry a parser | Check `:TSLog`, run `:TSInstall <parser>` and reopen the file. Use `:TSInstall! <parser>` to replace missing queries. |
 | Retry a debug session | Install the adapter named in the warning, then launch again. Restart Neovim if neotest still shows a pending run. |
-| Run linters manually | `:Lint` |
+| Run linters for the current buffer | `:Lint`, even when linting on save is off |
+| Control linting on save for all buffers in this session | `:LintEnable`, `:LintDisable` or `:LintToggle` |
 | Install or update all configured tools | `:MasonToolsInstall` or `:MasonToolsUpdate` |
 | Update installed parsers | `:TSUpdate` |
+
+By default, nvim-lint skips `php`, `sh` and `bash` buffers on save. When linting on save is enabled for the session, set `lint_on_save` under `defaults` or a filetype in `.nvim/tooling.json` to override the language default. [Project settings](project-settings.md)
+
+In a PHP buffer with Intelephense attached, run `:IntelephenseIndexWorkspace` to reindex that workspace. It requests a graceful stop, then starts a replacement that can initialize while the old client is shutting down. Use `:IntelephenseIndexWorkspace!` to also request a cache clear.
 
 After an automatic install fails, the installer warns once and skips further automatic attempts for that package in the current session. Each failed debug launch also reports the unavailable adapter. Check `:MasonLog`, then retry with `:MasonInstall <package>`. A successful retry can activate tools for matching open buffers once their dependencies are ready.
 
