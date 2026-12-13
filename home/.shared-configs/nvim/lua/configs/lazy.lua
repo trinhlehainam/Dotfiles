@@ -8,8 +8,8 @@ local M = {}
 
 local function ensure_lazy_installed()
   local lazypath = vim.fn.stdpath('data') .. '/lazy/lazy.nvim'
-  if not (vim.uv or vim.loop).fs_stat(lazypath) then
-    vim.fn.system({
+  if not vim.uv.fs_stat(lazypath) then
+    local output = vim.fn.system({
       'git',
       'clone',
       '--filter=blob:none',
@@ -17,6 +17,10 @@ local function ensure_lazy_installed()
       '--branch=stable', -- latest stable release
       lazypath,
     })
+    local exit_code = vim.v.shell_error
+    if exit_code ~= 0 then
+      error(('Failed to clone lazy.nvim (exit %d):\n%s'):format(exit_code, vim.trim(output)))
+    end
   end
   vim.opt.rtp:prepend(lazypath)
 end
