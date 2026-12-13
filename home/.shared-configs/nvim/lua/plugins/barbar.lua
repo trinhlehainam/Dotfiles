@@ -6,15 +6,36 @@ return {
       'lewis6991/gitsigns.nvim', -- OPTIONAL: for git status
       'nvim-tree/nvim-web-devicons', -- OPTIONAL: for file icons
     },
-    version = '^1.0.0', -- optional: only update when a new 1.x version is released
+    -- Return to a version range once a tag includes the BufModifiedSet guard for Neovim 0.13.
+    commit = '337ecfadb8bf005050990bf2f624dc4fc828dabd',
     init = function()
       vim.g.barbar_auto_setup = false
     end,
     opts = {
-      -- lazy.nvim will automatically call setup for you. put your options here, anything missing will use the default:
       animation = false,
       auto_hide = true,
     },
+    config = function(_, opts)
+      require('barbar').setup(opts)
+      if vim.fn.exists('##BufModifiedSet') ~= 0 then
+        return
+      end
+
+      -- OptionSet temporarily makes the changed buffer current. Redraw once the visible buffer is current again.
+      local handler = vim.api.nvim_get_autocmds({
+        group = 'barbar_render',
+        event = 'OptionSet',
+        pattern = 'modified',
+      })[1]
+      if handler then
+        vim.api.nvim_del_autocmd(handler.id)
+        vim.api.nvim_create_autocmd(handler.event, {
+          group = handler.group,
+          pattern = handler.pattern,
+          callback = vim.schedule_wrap(handler.callback),
+        })
+      end
+    end,
     keys = {
       { 'b1', '<cmd>BufferGoto 1<CR>', desc = 'Go to [B]uffer 1' },
       { 'b2', '<cmd>BufferGoto 2<CR>', desc = 'Go to [B]uffer 2' },
