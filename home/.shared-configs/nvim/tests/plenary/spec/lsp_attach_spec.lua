@@ -6,7 +6,6 @@ describe('LSP buffer features', function()
   local original
   local buffers
   local clients
-  local hint_states
 
   local function make_buf()
     local bufnr = vim.api.nvim_create_buf(false, true)
@@ -35,7 +34,6 @@ describe('LSP buffer features', function()
   before_each(function()
     buffers = {}
     clients = {}
-    hint_states = {}
     original_modules = {}
     for _, name in ipairs(module_names) do
       original_modules[name] = package.loaded[name]
@@ -45,16 +43,13 @@ describe('LSP buffer features', function()
     original = {
       get_client_by_id = vim.lsp.get_client_by_id,
       get_clients = vim.lsp.get_clients,
+      buf_request = vim.lsp.buf_request,
       config = vim.lsp.config,
       codelens_enable = vim.lsp.codelens.enable,
       diagnostic_config = vim.diagnostic.config,
       keymap_set = vim.keymap.set,
       current_buf = vim.api.nvim_get_current_buf(),
-      hints_enabled = vim.lsp.inlay_hint.is_enabled(),
     }
-    for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-      hint_states[bufnr] = vim.lsp.inlay_hint.is_enabled({ bufnr = bufnr })
-    end
 
     vim.lsp.get_client_by_id = function(id)
       return clients[id]
@@ -93,12 +88,6 @@ describe('LSP buffer features', function()
     for _, group in ipairs(group_names) do
       pcall(vim.api.nvim_del_augroup_by_name, group)
     end
-    vim.lsp.inlay_hint.enable(original.hints_enabled)
-    for bufnr, enabled in pairs(hint_states) do
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        vim.lsp.inlay_hint.enable(enabled, { bufnr = bufnr })
-      end
-    end
     vim.api.nvim_set_current_buf(original.current_buf)
     for _, bufnr in ipairs(buffers) do
       if vim.api.nvim_buf_is_valid(bufnr) then
@@ -108,6 +97,7 @@ describe('LSP buffer features', function()
 
     vim.lsp.get_client_by_id = original.get_client_by_id
     vim.lsp.get_clients = original.get_clients
+    vim.lsp.buf_request = original.buf_request
     vim.lsp.config = original.config
     vim.lsp.codelens.enable = original.codelens_enable
     vim.diagnostic.config = original.diagnostic_config
@@ -117,16 +107,26 @@ describe('LSP buffer features', function()
     end
   end)
 
-  it(
-    'leaves document highlighting to illuminate instead of adding a second request loop',
-    function()
-      local bufnr = make_buf()
-      add_client(7, vim.lsp.protocol.Methods.textDocument_documentHighlight)
-      emit('LspAttach', bufnr, 7)
-      local callbacks = vim.api.nvim_get_autocmds({ event = 'CursorHold', buffer = bufnr })
-      assert.same({}, callbacks)
+  it('leaves document highlighting to vim-illuminate', function()
+    local bufnr = make_buf()
+    local document_highlight = vim.lsp.protocol.Methods.textDocument_documentHighlight
+    local requests = 0
+    vim.lsp.buf_request = function(buf, method, ...)
+      if method == document_highlight then
+        requests = requests + 1
+        return {}
+      end
+      return original.buf_request(buf, method, ...)
     end
-  )
+    add_client(7, document_highlight)
+    vim.api.nvim_set_current_buf(bufnr)
+    emit('LspAttach', bufnr, 7)
+    vim.api.nvim_exec_autocmds(
+      { 'CursorHold', 'CursorHoldI', 'CursorMoved', 'CursorMovedI' },
+      { buffer = bufnr }
+    )
+    assert.equals(0, requests)
+  end)
 
   it('toggles inlay hints only in the buffer owning the keymap', function()
     local bufnr = make_buf()

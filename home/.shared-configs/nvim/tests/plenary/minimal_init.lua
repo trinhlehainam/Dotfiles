@@ -1,37 +1,28 @@
 local init_path = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')
 local test_root = vim.fn.fnamemodify(init_path, ':h')
 local repo_root = vim.fn.fnamemodify(test_root, ':h:h')
-local plenary_dir = vim.env.PLENARY_DIR ~= '' and vim.env.PLENARY_DIR
-  or (vim.fn.stdpath('data') .. '/lazy/plenary.nvim')
-local codesettings_dir = vim.env.CODESETTINGS_DIR ~= '' and vim.env.CODESETTINGS_DIR
-  or (vim.fn.stdpath('data') .. '/lazy/codesettings.nvim')
-local conform_dir = vim.env.CONFORM_DIR ~= '' and vim.env.CONFORM_DIR
-  or (vim.fn.stdpath('data') .. '/lazy/conform.nvim')
 
-if vim.fn.isdirectory(plenary_dir) == 0 then
-  vim.api.nvim_err_writeln('plenary.nvim not found at ' .. plenary_dir)
-  vim.cmd.cquit({ count = 1 })
-end
-
-if vim.fn.isdirectory(codesettings_dir) == 0 then
-  vim.api.nvim_err_writeln('codesettings.nvim not found at ' .. codesettings_dir)
-  vim.cmd.cquit({ count = 1 })
-end
-
-if vim.fn.isdirectory(conform_dir) == 0 then
-  vim.api.nvim_err_writeln('conform.nvim not found at ' .. conform_dir)
-  vim.cmd.cquit({ count = 1 })
-end
-
-vim.g.project_settings_test_repo_root = repo_root
-vim.g.project_settings_test_plenary_dir = plenary_dir
-vim.g.project_settings_test_codesettings_dir = codesettings_dir
-
-vim.cmd('cd ' .. vim.fn.fnameescape(repo_root))
 vim.opt.runtimepath:prepend(repo_root)
-vim.opt.runtimepath:prepend(plenary_dir)
-vim.opt.runtimepath:prepend(codesettings_dir)
-vim.opt.runtimepath:prepend(conform_dir)
+local plugin_root = vim.fn.stdpath('data') .. '/lazy/'
+for _, plugin in ipairs({
+  { name = 'plenary.nvim', env = 'PLENARY_DIR' },
+  { name = 'codesettings.nvim', env = 'CODESETTINGS_DIR' },
+  { name = 'conform.nvim', env = 'CONFORM_DIR' },
+}) do
+  local override = vim.env[plugin.env]
+  local path = override and override ~= '' and vim.fs.abspath(override)
+    or plugin_root .. plugin.name
+  if vim.fn.isdirectory(path) == 0 then
+    vim.api.nvim_err_writeln(plugin.name .. ' not found at ' .. path)
+    vim.cmd.cquit({ count = 1 })
+  end
+  vim.opt.runtimepath:prepend(path)
+  if plugin.name == 'codesettings.nvim' then
+    vim.g.project_settings_test_codesettings_dir = path
+  end
+end
+vim.g.project_settings_test_repo_root = repo_root
+vim.cmd('cd ' .. vim.fn.fnameescape(repo_root))
 
 vim.opt.packpath = ''
 vim.opt.shadafile = 'NONE'
@@ -51,3 +42,74 @@ package.path = table.concat({
 }, ';')
 
 vim.cmd('filetype on')
+
+local function discover(directory, paths)
+  local scan = assert(vim.uv.fs_scandir(directory))
+  while true do
+    local name, kind = vim.uv.fs_scandir_next(scan)
+    if not name then
+      assert(not kind, kind)
+      return
+    end
+    local path = directory .. '/' .. name
+    kind = kind or assert(vim.uv.fs_lstat(path)).type
+    if kind == 'directory' then
+      discover(path, paths)
+    elseif kind == 'file' and name:match('_spec%.lua$') then
+      paths[#paths + 1] = path
+    end
+  end
+end
+
+vim.api.nvim_create_user_command('DotfilesTest', function(opts)
+  local spec = opts.fargs[1] or vim.env.SPEC
+  if spec and spec ~= '' then
+    assert(vim.fn.filereadable(spec) == 1, 'Spec is not readable: ' .. spec)
+    local repo_home = vim.fn.fnamemodify(repo_root, ':h:h')
+    for index = 2, #opts.fargs do
+      local path = repo_home .. '/' .. opts.fargs[index]
+      assert(
+        vim.fn.filereadable(path) == 1,
+        'Integration requires a full checkout. Missing file: ' .. path
+      )
+    end
+    return require('plenary.busted').run(spec)
+  end
+
+  -- Plenary's external finder can report success with no paths.
+  local paths = {}
+  local directory = test_root .. '/spec'
+  discover(directory, paths)
+  assert(#paths > 0, 'No *_spec.lua files found in ' .. directory)
+  table.sort(paths)
+
+  local command = {
+    vim.v.progpath,
+    '--headless',
+    '--noplugin',
+    '-u',
+    init_path,
+    '-c',
+    'DotfilesTest',
+    '-c',
+    'cquit 1',
+  }
+  local failed = false
+  for _, path in ipairs(paths) do
+    io.stdout:write('Scheduling: ', path, '\n')
+    io.stdout:flush()
+    local result = vim.system(command, { env = { SPEC = path } }):wait(50000)
+    io.stdout:write(result.stdout)
+    io.stdout:flush()
+    if result.stderr ~= '' then
+      io.stderr:write(result.stderr, '\n')
+    end
+    if result.code ~= 0 or result.signal ~= 0 then
+      io.stderr:write(
+        ('%s exited with code %d, signal %d\n'):format(path, result.code, result.signal)
+      )
+      failed = true
+    end
+  end
+  vim.cmd.cquit({ count = failed and 1 or 0 })
+end, { nargs = '*' })

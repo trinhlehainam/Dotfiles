@@ -40,46 +40,23 @@ textobjects.setup({
 
 local select = require('nvim-treesitter-textobjects.select')
 
--- Function text objects
-vim.keymap.set({ 'x', 'o' }, 'af', function()
-  select.select_textobject('@function.outer', 'textobjects')
-end, { desc = 'Select outer function' })
-
-vim.keymap.set({ 'x', 'o' }, 'if', function()
-  select.select_textobject('@function.inner', 'textobjects')
-end, { desc = 'Select inner function' })
-
--- Class text objects
-vim.keymap.set({ 'x', 'o' }, 'ac', function()
-  select.select_textobject('@class.outer', 'textobjects')
-end, { desc = 'Select outer class' })
-
-vim.keymap.set({ 'x', 'o' }, 'ic', function()
-  select.select_textobject('@class.inner', 'textobjects')
-end, { desc = 'Select inner class' })
-
--- Conditional text objects
-vim.keymap.set({ 'x', 'o' }, 'ai', function()
-  select.select_textobject('@conditional.outer', 'textobjects')
-end, { desc = 'Select outer conditional' })
-
-vim.keymap.set({ 'x', 'o' }, 'ii', function()
-  select.select_textobject('@conditional.inner', 'textobjects')
-end, { desc = 'Select inner conditional' })
-
--- Loop text objects
-vim.keymap.set({ 'x', 'o' }, 'ao', function()
-  select.select_textobject('@loop.outer', 'textobjects')
-end, { desc = 'Select outer loop' })
-
-vim.keymap.set({ 'x', 'o' }, 'io', function()
-  select.select_textobject('@loop.inner', 'textobjects')
-end, { desc = 'Select inner loop' })
-
--- Scope text object (locals.scm)
-vim.keymap.set({ 'x', 'o' }, 'as', function()
-  select.select_textobject('@local.scope', 'locals')
-end, { desc = 'Select scope' })
+local selections = {
+  { 'af', '@function.outer', 'textobjects', 'Select outer function' },
+  { 'if', '@function.inner', 'textobjects', 'Select inner function' },
+  { 'ac', '@class.outer', 'textobjects', 'Select outer class' },
+  { 'ic', '@class.inner', 'textobjects', 'Select inner class' },
+  { 'ai', '@conditional.outer', 'textobjects', 'Select outer conditional' },
+  { 'ii', '@conditional.inner', 'textobjects', 'Select inner conditional' },
+  { 'ao', '@loop.outer', 'textobjects', 'Select outer loop' },
+  { 'io', '@loop.inner', 'textobjects', 'Select inner loop' },
+  { 'as', '@local.scope', 'locals', 'Select scope' },
+}
+for _, mapping in ipairs(selections) do
+  local lhs, query, group, desc = unpack(mapping)
+  vim.keymap.set({ 'x', 'o' }, lhs, function()
+    select.select_textobject(query, group)
+  end, { desc = desc })
+end
 
 -- ============================================================================
 -- SWAP PARAMETERS (normal mode)
@@ -88,13 +65,15 @@ end, { desc = 'Select scope' })
 local swap = require('nvim-treesitter-textobjects.swap')
 
 -- Swap arguments horizontally (complements <A-j>/<A-k> line movement)
-vim.keymap.set('n', '<A-l>', function()
-  swap.swap_next('@parameter.inner')
-end, { desc = 'Swap argument right' })
-
-vim.keymap.set('n', '<A-h>', function()
-  swap.swap_previous('@parameter.inner')
-end, { desc = 'Swap argument left' })
+for _, mapping in ipairs({
+  { '<A-l>', 'swap_next', 'Swap argument right' },
+  { '<A-h>', 'swap_previous', 'Swap argument left' },
+}) do
+  local lhs, method, desc = unpack(mapping)
+  vim.keymap.set('n', lhs, function()
+    swap[method]('@parameter.inner')
+  end, { desc = desc })
+end
 
 -- ============================================================================
 -- GOTO MOTIONS (normal/visual/operator-pending modes)
@@ -102,100 +81,42 @@ end, { desc = 'Swap argument left' })
 
 local move = require('nvim-treesitter-textobjects.move')
 
--- ── Function Navigation ─────────────────────────────────────────────────────
+local motions = {
+  { ']f', 'goto_next_start', '@function.outer', 'textobjects', 'Next function start' },
+  { '[f', 'goto_previous_start', '@function.outer', 'textobjects', 'Prev function start' },
+  { ']F', 'goto_next_end', '@function.outer', 'textobjects', 'Next function end' },
+  { '[F', 'goto_previous_end', '@function.outer', 'textobjects', 'Prev function end' },
 
-vim.keymap.set({ 'n', 'x', 'o' }, ']f', function()
-  move.goto_next_start('@function.outer', 'textobjects')
-end, { desc = 'Next function start' })
+  -- Override Vim's section motions, keeping the distinct class end keys.
+  { ']]', 'goto_next_start', '@class.outer', 'textobjects', 'Next class start' },
+  { '[[', 'goto_previous_start', '@class.outer', 'textobjects', 'Prev class start' },
+  { '][', 'goto_next_end', '@class.outer', 'textobjects', 'Next class end' },
+  { '[]', 'goto_previous_end', '@class.outer', 'textobjects', 'Prev class end' },
 
-vim.keymap.set({ 'n', 'x', 'o' }, '[f', function()
-  move.goto_previous_start('@function.outer', 'textobjects')
-end, { desc = 'Prev function start' })
+  { ']o', 'goto_next_start', '@loop.outer', 'textobjects', 'Next loop start' },
+  { '[o', 'goto_previous_start', '@loop.outer', 'textobjects', 'Prev loop start' },
+  { ']O', 'goto_next_end', '@loop.outer', 'textobjects', 'Next loop end' },
+  { '[O', 'goto_previous_end', '@loop.outer', 'textobjects', 'Prev loop end' },
 
-vim.keymap.set({ 'n', 'x', 'o' }, ']F', function()
-  move.goto_next_end('@function.outer', 'textobjects')
-end, { desc = 'Next function end' })
+  -- ]i/[i leave ]d/[d to LSP diagnostics.
+  { ']i', 'goto_next_start', '@conditional.outer', 'textobjects', 'Next conditional start' },
+  { '[i', 'goto_previous_start', '@conditional.outer', 'textobjects', 'Prev conditional start' },
+  { ']I', 'goto_next_end', '@conditional.outer', 'textobjects', 'Next conditional end' },
+  { '[I', 'goto_previous_end', '@conditional.outer', 'textobjects', 'Prev conditional end' },
 
-vim.keymap.set({ 'n', 'x', 'o' }, '[F', function()
-  move.goto_previous_end('@function.outer', 'textobjects')
-end, { desc = 'Prev function end' })
+  -- ]S/[S leave ]s/[s to Vim spell navigation.
+  { ']S', 'goto_next_start', '@local.scope', 'locals', 'Next scope' },
+  { '[S', 'goto_previous_start', '@local.scope', 'locals', 'Prev scope' },
 
--- ── Class Navigation ────────────────────────────────────────────────────────
--- NOTE: Overrides Vim's builtin section motions (intentional)
-
-vim.keymap.set({ 'n', 'x', 'o' }, ']]', function()
-  move.goto_next_start('@class.outer', 'textobjects')
-end, { desc = 'Next class start' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '[[', function()
-  move.goto_previous_start('@class.outer', 'textobjects')
-end, { desc = 'Prev class start' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '][', function()
-  move.goto_next_end('@class.outer', 'textobjects')
-end, { desc = 'Next class end' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '[]', function()
-  move.goto_previous_end('@class.outer', 'textobjects')
-end, { desc = 'Prev class end' })
-
--- ── Loop Navigation ─────────────────────────────────────────────────────────
-
-vim.keymap.set({ 'n', 'x', 'o' }, ']o', function()
-  move.goto_next_start('@loop.outer', 'textobjects')
-end, { desc = 'Next loop start' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '[o', function()
-  move.goto_previous_start('@loop.outer', 'textobjects')
-end, { desc = 'Prev loop start' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, ']O', function()
-  move.goto_next_end('@loop.outer', 'textobjects')
-end, { desc = 'Next loop end' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '[O', function()
-  move.goto_previous_end('@loop.outer', 'textobjects')
-end, { desc = 'Prev loop end' })
-
--- ── Conditional Navigation ──────────────────────────────────────────────────
--- NOTE: Uses ]i/[i (not ]d/[d which conflicts with LSP diagnostic jump)
-
-vim.keymap.set({ 'n', 'x', 'o' }, ']i', function()
-  move.goto_next_start('@conditional.outer', 'textobjects')
-end, { desc = 'Next conditional start' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '[i', function()
-  move.goto_previous_start('@conditional.outer', 'textobjects')
-end, { desc = 'Prev conditional start' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, ']I', function()
-  move.goto_next_end('@conditional.outer', 'textobjects')
-end, { desc = 'Next conditional end' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '[I', function()
-  move.goto_previous_end('@conditional.outer', 'textobjects')
-end, { desc = 'Prev conditional end' })
-
--- ── Scope Navigation ────────────────────────────────────────────────────────
--- NOTE: Uses ]S/[S (not ]s/[s which conflicts with Vim spell navigation)
-
-vim.keymap.set({ 'n', 'x', 'o' }, ']S', function()
-  move.goto_next_start('@local.scope', 'locals')
-end, { desc = 'Next scope' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '[S', function()
-  move.goto_previous_start('@local.scope', 'locals')
-end, { desc = 'Prev scope' })
-
--- ── Fold Navigation ─────────────────────────────────────────────────────────
-
-vim.keymap.set({ 'n', 'x', 'o' }, ']z', function()
-  move.goto_next_start('@fold', 'folds')
-end, { desc = 'Next fold' })
-
-vim.keymap.set({ 'n', 'x', 'o' }, '[z', function()
-  move.goto_previous_start('@fold', 'folds')
-end, { desc = 'Prev fold' })
+  { ']z', 'goto_next_start', '@fold', 'folds', 'Next fold' },
+  { '[z', 'goto_previous_start', '@fold', 'folds', 'Prev fold' },
+}
+for _, mapping in ipairs(motions) do
+  local lhs, method, query, group, desc = unpack(mapping)
+  vim.keymap.set({ 'n', 'x', 'o' }, lhs, function()
+    move[method](query, group)
+  end, { desc = desc })
+end
 
 -- ============================================================================
 -- REPEATABLE MOTIONS

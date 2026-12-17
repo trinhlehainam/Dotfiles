@@ -20,6 +20,7 @@ function M.vault_root_from_bufname(bufname)
   local obsidian_dirs = vim.fs.find('.obsidian', {
     path = start_dir,
     upward = true,
+    follow = true,
     type = 'directory',
     limit = 1,
   })

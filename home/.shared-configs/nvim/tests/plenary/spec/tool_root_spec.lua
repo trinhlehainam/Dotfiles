@@ -10,6 +10,7 @@ describe('optional language project detection', function()
     original_normalize = vim.fs.normalize
     root = vim.fn.tempname()
     vim.fn.mkdir(root .. '/repo/src', 'p')
+    root = vim.fs.normalize(assert(vim.uv.fs_realpath(root)))
     vim.fn.mkdir(root .. '/repo/.git', 'p')
     buf = vim.api.nvim_create_buf(false, false)
     vim.api.nvim_buf_set_name(buf, root .. '/repo/src/file.ts')
@@ -59,6 +60,22 @@ describe('optional language project detection', function()
       return original_normalize(path, vim.tbl_extend('force', opts or {}, { win = true }))
     end
     assert.is_nil(require('utils.tool_root').find(buf, { 'biome.json' }))
+  end)
+
+  it('stops at a symlinked home while accepting a marker in home', function()
+    vim.fn.delete(root .. '/repo/.git', 'd')
+    local link = root .. '/home'
+    assert(
+      vim.uv.fs_symlink(root .. '/repo', link, { dir = true, junction = vim.fn.has('win32') == 1 })
+    )
+    vim.uv.os_homedir = function()
+      return link
+    end
+    local find = require('utils.tool_root').find
+    write(root .. '/biome.json', '{}')
+    assert.is_nil(find(buf, { 'biome.json' }))
+    write(root .. '/repo/biome.json', '{}')
+    assert.equals(root .. '/repo', find(buf, { 'biome.json' }))
   end)
 
   it('preserves upstream Biome monorepo roots and the project-pinned binary', function()

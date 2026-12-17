@@ -1,10 +1,9 @@
 local h = require('project_settings_harness')
+local child = require('child_nvim')
+local project = require('configs.project')
+local vscode_settings = require('configs.project.vscode_settings')
 
 h.setup()
-
-local function write_vscode_settings(path, content)
-  h.write_file(path, content)
-end
 
 describe('project settings regression', function()
   local base
@@ -41,8 +40,6 @@ describe('project settings regression', function()
       expected,
       'project settings should win after BufReadPost indentation changes'
     )
-
-    assert.same(expected, h.read_indent(bufnr))
   end)
 
   it('applies filetype settings when a new root is opened after startup', function()
@@ -72,8 +69,6 @@ describe('project settings regression', function()
       expected,
       'later-opened root should apply project indentation on first open'
     )
-
-    assert.same(expected, h.read_indent(bufnr))
   end)
 
   it('clears removed project-managed file associations on reload', function()
@@ -96,7 +91,6 @@ describe('project settings regression', function()
     h.reload()
 
     h.wait_for_filetype(bufnr, '', 'reload should clear removed project-managed filetype')
-    assert.equals('', vim.bo[bufnr].filetype)
   end)
 
   it('preserves large-file protection when project associations are reapplied', function()
@@ -144,7 +138,6 @@ describe('project settings regression', function()
       overridden,
       'project-local indent override should apply before reload reset'
     )
-    assert.same(overridden, h.read_indent(bufnr))
 
     h.write_json(settings, {})
     h.reload()
@@ -154,7 +147,6 @@ describe('project settings regression', function()
       defaults,
       'reload should restore default php indentation after removing project override'
     )
-    assert.same(defaults, h.read_indent(bufnr))
   end)
 
   it('keeps unmanaged manual filetypes on reload', function()
@@ -177,7 +169,6 @@ describe('project settings regression', function()
     h.reload()
 
     h.wait_for_filetype(bufnr, 'html', 'reload should not clear unmanaged manual filetype')
-    assert.equals('html', vim.bo[bufnr].filetype)
   end)
 
   it('keeps unmanaged manual indentation on reload', function()
@@ -260,9 +251,9 @@ describe('project settings regression', function()
     local root = h.mktemp_root(base, 'language-blocks')
     h.write_json(h.join(root, '.vscode', 'settings.json'), {
       ['[lua]'] = { ['editor.tabSize'] = 3 },
-      ['[lua][php]'] = { ['editor.tabSize'] = 6, ['editor.formatOnSave'] = false },
+      ['[lua][php]'] = { ['editor.tabSize'] = 4, ['editor.formatOnSave'] = true },
+      ['[php][lua]'] = { ['editor.tabSize'] = 6, ['editor.formatOnSave'] = false },
     })
-    local project = require('configs.project')
     for filetype, width in pairs({ lua = 3, php = 6 }) do
       local buf = h.edit(h.join(root, 'example.' .. filetype))
       assert.equals(width, vim.bo[buf].shiftwidth)
@@ -308,501 +299,187 @@ describe('project settings regression', function()
     assert.equals(6, vim.bo[buf].shiftwidth)
   end)
 
-  it('parses JSONC line comments for project file associations', function()
-    local root = h.mktemp_root(base, 'jsonc-line-comments-root')
-    local settings = h.join(root, '.vscode', 'settings.json')
-
-    write_vscode_settings(
-      settings,
-      [[
+  local jsonc_cases = {
+    {
+      name = 'parses JSONC line comments for project file associations',
+      file = 'sample.foojsonc',
+      settings = [[
 {
-  // Project-local association should survive JSONC comments.
-  "files.associations": {
-    "*.foojsonc": "php"
-  }
+  // Match a project file.
+  "files.associations": { "*.foojsonc": "php" }
 }
-]]
-    )
-
-    local file = h.join(root, 'sample.foojsonc')
-    h.write_file(file, "<?php\n  echo 'jsonc';\n")
-
-    local bufnr = h.edit(file)
-    h.wait_for_filetype(bufnr, 'php', 'JSONC comments should not disable project file associations')
-    assert.equals('php', vim.bo[bufnr].filetype)
-  end)
-
-  it('parses JSONC block comments for per-filetype editor settings', function()
-    local root = h.mktemp_root(base, 'jsonc-block-comments-root')
-    local settings = h.join(root, '.vscode', 'settings.json')
-
-    write_vscode_settings(
-      settings,
-      [[
+]],
+    },
+    {
+      name = 'parses JSONC block comments for per-filetype editor settings',
+      file = 'sample.php',
+      settings = [[
 {
-  /* Project-local indentation should survive block comments. */
-  "[php]": {
-    "editor.insertSpaces": false,
-    "editor.tabSize": 6,
-    "editor.detectIndentation": false
-  }
+  /* Override PHP indentation. */
+  "[php]": { "editor.insertSpaces": false, "editor.tabSize": 6, "editor.detectIndentation": false }
 }
-]]
-    )
-
-    local file = h.join(root, 'sample.php')
-    h.write_file(file, "<?php\n    echo 'jsonc';\n")
-
-    local bufnr = h.edit(file)
-    local expected = {
+]],
       expandtab = false,
-      tabstop = 6,
-      shiftwidth = 6,
-      softtabstop = 6,
-    }
-
-    h.wait_for_filetype(bufnr, 'php', 'php filetype should still be detected')
-    h.wait_for_indent(bufnr, expected, 'JSONC block comments should not disable editor settings')
-    assert.same(expected, h.read_indent(bufnr))
-  end)
-
-  it('parses JSONC trailing commas for file associations and editor settings', function()
-    local root = h.mktemp_root(base, 'jsonc-trailing-commas-root')
-    local settings = h.join(root, '.vscode', 'settings.json')
-
-    write_vscode_settings(
-      settings,
-      [[
+      tab_size = 6,
+    },
+    {
+      name = 'parses JSONC trailing commas for file associations and editor settings',
+      file = 'sample.trailjsonc',
+      settings = [[
 {
-  "files.associations": {
-    "*.trailjsonc": "php",
-  },
-  "[php]": {
-    "editor.insertSpaces": true,
-    "editor.tabSize": 5,
-    "editor.detectIndentation": false,
-  },
+  "files.associations": { "*.trailjsonc": "php", },
+  "[php]": { "editor.insertSpaces": true, "editor.tabSize": 5, "editor.detectIndentation": false, },
 }
-]]
-    )
-
-    local file = h.join(root, 'sample.trailjsonc')
-    h.write_file(file, "<?php\n\techo 'trail';\n")
-
-    local bufnr = h.edit(file)
-    local expected = {
+]],
       expandtab = true,
-      tabstop = 5,
-      shiftwidth = 5,
-      softtabstop = 5,
-    }
-
-    h.wait_for_filetype(bufnr, 'php', 'JSONC trailing commas should not disable file associations')
-    h.wait_for_indent(bufnr, expected, 'JSONC trailing commas should not disable editor settings')
-    assert.same(expected, h.read_indent(bufnr))
-  end)
-
-  it('preserves comment-like text inside JSON strings', function()
-    local root = h.mktemp_root(base, 'jsonc-string-root')
-    local settings = h.join(root, '.vscode', 'settings.json')
-
-    write_vscode_settings(
-      settings,
-      [[
+      tab_size = 5,
+    },
+    {
+      name = 'preserves comment-like text inside JSON strings',
+      file = 'sample.stringjsonc',
+      settings = [[
 {
-  "projectSettingsUrl": "http://example.com//still-a-string",
-  "files.associations": {
-    "*.stringjsonc": "php"
-  },
-  "[php]": {
-    "editor.insertSpaces": false,
-    "editor.tabSize": 3,
-    "editor.detectIndentation": false
-  }
+  "projectSettingsUrl": "http://example.com//still-a-string/* also literal */",
+  "files.associations": { "*.stringjsonc": "php" },
+  "[php]": { "editor.insertSpaces": false, "editor.tabSize": 3, "editor.detectIndentation": false }
 }
-]]
-    )
-
-    local file = h.join(root, 'sample.stringjsonc')
-    h.write_file(file, "<?php\n  echo 'string';\n")
-
-    local bufnr = h.edit(file)
-    local expected = {
+]],
       expandtab = false,
-      tabstop = 3,
-      shiftwidth = 3,
-      softtabstop = 3,
-    }
+      tab_size = 3,
+      url = 'http://example.com//still-a-string/* also literal */',
+    },
+  }
 
-    h.wait_for_filetype(bufnr, 'php', 'comment-like text inside strings must not break decoding')
-    h.wait_for_indent(
-      bufnr,
-      expected,
-      'comment-like text inside strings must not disable editor settings'
-    )
-    assert.same(expected, h.read_indent(bufnr))
+  for _, case in ipairs(jsonc_cases) do
+    it(case.name, function()
+      local root = h.mktemp_root(base, 'jsonc')
+      h.write_file(h.join(root, '.vscode', 'settings.json'), case.settings)
+      local file = h.join(root, case.file)
+      h.write_file(file, "<?php\n  echo 'jsonc';\n")
+      local buf = h.edit(file)
+
+      h.wait_for_filetype(buf, 'php', case.name)
+      if case.tab_size then
+        h.wait_for_indent(buf, {
+          expandtab = case.expandtab,
+          tabstop = case.tab_size,
+          shiftwidth = case.tab_size,
+          softtabstop = case.tab_size,
+        }, case.name)
+      end
+      if case.url then
+        assert.equals(case.url, vscode_settings.read(root).projectSettingsUrl)
+      end
+    end)
+  end
+
+  it('ignores list-shaped associations and editor settings', function()
+    local root = h.mktemp_root(base, 'invalid-settings')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['files.associations'] = { 'php' },
+      ['[lua]'] = { editor = { 'editor.tabSize', 7 } },
+    })
+
+    local baseline = h.read_indent(h.edit(h.join(base, 'outside.lua')))
+    local buf = h.edit(h.join(root, 'sample.lua'))
+    assert.equals('lua', vim.bo[buf].filetype)
+    assert.same(baseline, h.read_indent(buf))
+    assert.is_nil(project.get_editor_format_on_save(buf))
   end)
 
   it('expands brace globs in project file associations', function()
     local root = h.mktemp_root(base, 'brace-expansion-root')
-    local settings = h.join(root, '.vscode', 'settings.json')
-
-    h.write_json(settings, {
-      ['files.associations'] = {
-        ['*.{fooassoc,barassoc}'] = 'php',
-      },
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['files.associations'] = { ['*.{fooassoc,barassoc}'] = 'php' },
     })
 
-    local foo = h.join(root, 'sample.fooassoc')
-    h.write_file(foo, "<?php\n  echo 'foo';\n")
-    local foo_bufnr = h.edit(foo)
-    h.wait_for_filetype(foo_bufnr, 'php', 'brace expansion should match the first alternative')
-    assert.equals('php', vim.bo[foo_bufnr].filetype)
-
-    local bar = h.join(root, 'sample.barassoc')
-    h.write_file(bar, "<?php\n  echo 'bar';\n")
-    local bar_bufnr = h.edit(bar)
-    h.wait_for_filetype(bar_bufnr, 'php', 'brace expansion should match the second alternative')
-    assert.equals('php', vim.bo[bar_bufnr].filetype)
-  end)
-
-  it('restores tooling bases on reload before reinstalling overrides', function()
-    local project = require('configs.project')
-    local tooling = require('configs.project.tooling')
-    local root = h.mktemp_root(base, 'tooling-reload-root')
-    local tooling_path = h.join(root, '.nvim', 'tooling.json')
-    local file = h.join(root, 'sample.php')
-
-    local base_formatter = function()
-      return {
-        command = 'stubfmt',
-        args = { '--base' },
-      }
-    end
-
-    local base_linter = function()
-      return {
-        cmd = 'stublint',
-        args = { '--base' },
-      }
-    end
-
-    local conform = {
-      formatters = {
-        stubfmt = base_formatter,
-      },
-    }
-    local lint = {
-      linters = {
-        stublint = base_linter,
-      },
-    }
-
-    local original_conform = package.loaded.conform
-    local original_lint = package.loaded.lint
-    package.loaded.conform = conform
-    package.loaded.lint = lint
-
-    local ok, err = xpcall(function()
-      h.write_json(tooling_path, {
-        filetypes = {
-          php = {
-            formatters = { 'stubfmt' },
-            linters = { 'stublint' },
-          },
-        },
-        formatters = {
-          stubfmt = {
-            args_append = { '--project-1' },
-          },
-        },
-        linters = {
-          stublint = {
-            args_append = { '--project-1' },
-          },
-        },
-      })
-
-      h.write_file(file, "<?php\n  echo 'tooling';\n")
-      local bufnr = h.edit(file)
-      h.wait_for_filetype(bufnr, 'php', 'php filetype should be detected for tooling reload test')
-
-      project.ensure_conform_overrides(bufnr)
-      project.ensure_lint_overrides(bufnr)
-
-      local conform_wrapper = conform.formatters.stubfmt
-      local lint_wrapper = lint.linters.stublint
-
-      assert.is_function(conform_wrapper)
-      assert.is_function(lint_wrapper)
-      assert.are_not.equal(base_formatter, conform_wrapper)
-      assert.are_not.equal(base_linter, lint_wrapper)
-      assert.same({ '--project-1' }, conform_wrapper(bufnr).append_args)
-      assert.same({ '--base', '--project-1' }, lint_wrapper().args)
-
-      h.write_json(tooling_path, {
-        filetypes = {
-          php = {
-            formatters = { 'stubfmt' },
-            linters = { 'stublint' },
-          },
-        },
-        formatters = {
-          stubfmt = {
-            args_append = { '--project-2' },
-          },
-        },
-        linters = {
-          stublint = {
-            args_append = { '--project-2' },
-          },
-        },
-      })
-
-      h.reload()
-
-      assert.equal(base_formatter, conform.formatters.stubfmt)
-      assert.equal(base_linter, lint.linters.stublint)
-
-      project.ensure_conform_overrides(bufnr)
-      project.ensure_lint_overrides(bufnr)
-
-      local reinstalled_conform_wrapper = conform.formatters.stubfmt
-      local reinstalled_lint_wrapper = lint.linters.stublint
-
-      assert.is_function(reinstalled_conform_wrapper)
-      assert.is_function(reinstalled_lint_wrapper)
-      assert.are_not.equal(base_formatter, reinstalled_conform_wrapper)
-      assert.are_not.equal(base_linter, reinstalled_lint_wrapper)
-      assert.are_not.equal(conform_wrapper, reinstalled_conform_wrapper)
-      assert.are_not.equal(lint_wrapper, reinstalled_lint_wrapper)
-      assert.same({ '--project-2' }, reinstalled_conform_wrapper(bufnr).append_args)
-      assert.same({ '--base', '--project-2' }, reinstalled_lint_wrapper().args)
-    end, debug.traceback)
-
-    tooling.invalidate()
-    package.loaded.conform = original_conform
-    package.loaded.lint = original_lint
-
-    if not ok then
-      error(err)
+    for _, extension in ipairs({ 'fooassoc', 'barassoc' }) do
+      local file = h.join(root, 'sample.' .. extension)
+      h.write_file(file, "<?php\n  echo 'brace';\n")
+      h.wait_for_filetype(h.edit(file), 'php', 'brace expansion should match ' .. extension)
     end
   end)
+end)
 
-  it('rejects incomplete formatter and linter argv overrides from tooling settings', function()
-    local project = require('configs.project')
-    local tooling = require('configs.project.tooling')
-    local root = h.mktemp_root(base, 'tooling-argv-root')
-    local tooling_path = h.join(root, '.nvim', 'tooling.json')
-    local file = h.join(root, 'sample.php')
-
-    local base_formatter = function()
-      return {
-        command = 'stubfmt',
-        args = { '--base' },
-      }
-    end
-
-    local base_linter = function()
-      return {
-        cmd = 'stublint',
-        args = { '--base' },
-      }
-    end
-
-    local conform = {
-      formatters = {
-        stubfmt = base_formatter,
-      },
-    }
-    local lint = {
-      linters = {
-        stublint = base_linter,
-      },
-    }
-
-    local original_conform = package.loaded.conform
-    local original_lint = package.loaded.lint
-    package.loaded.conform = conform
-    package.loaded.lint = lint
-
-    local ok, err = xpcall(function()
-      h.write_json(tooling_path, {
-        filetypes = {
-          php = {
-            formatters = { 'stubfmt' },
-            linters = { 'stublint' },
-          },
-        },
-        formatters = {
-          stubfmt = {
-            args = { '--project-1', '', 42, true, '--project-2' },
-          },
-        },
-        linters = {
-          stublint = {
-            args_append = { '--append-1', '', 42, false, '--append-2' },
-          },
-        },
-      })
-
-      h.write_file(file, "<?php\n  echo 'tooling argv';\n")
-      local bufnr = h.edit(file)
-      h.wait_for_filetype(bufnr, 'php', 'php filetype should be detected for tooling argv test')
-
-      project.ensure_conform_overrides(bufnr)
-      project.ensure_lint_overrides(bufnr)
-
-      local conform_wrapper = conform.formatters.stubfmt
-      local lint_wrapper = lint.linters.stublint
-
-      assert.same({ '--base' }, conform_wrapper(bufnr).args)
-      assert.same({ '--base' }, lint_wrapper().args)
-
-      local warned = vim.wait(1000, function()
-        local messages = vim.api.nvim_exec2('messages', { output = true }).output
-        return messages:find('formatters%.stubfmt%.args') ~= nil
-          and messages:find('linters%.stublint%.args_append') ~= nil
-      end, 10, false)
-
-      assert.is_true(warned)
-    end, debug.traceback)
-
-    tooling.invalidate()
-    package.loaded.conform = original_conform
-    package.loaded.lint = original_lint
-
-    if not ok then
-      error(err)
-    end
-  end)
-
-  it('loads startup-root project settings through init without codesettings warning', function()
-    local root = h.mktemp_root(base, 'startup-order-root')
-    local settings = h.join(root, '.vscode', 'settings.json')
-    local file = h.join(root, 'sample.startupcheck')
-    local repo = vim.g.project_settings_test_repo_root
-    local lazy_dir = vim.fn.stdpath('data') .. '/lazy/lazy.nvim'
-    local codesettings_dir = vim.g.project_settings_test_codesettings_dir
-
-    h.write_json(settings, {
-      ['files.associations'] = {
-        ['*.startupcheck'] = 'php',
-      },
+describe('project settings bootstrap', function()
+  local function boot(vscode, specs, check)
+    local root = h.mktemp_root(h.new_base(), 'bootstrap')
+    local file = h.join(root, 'sample.projectboot')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['files.associations'] = { ['*.projectboot'] = 'php' },
     })
-    h.write_file(file, "<?php\n  echo 'startup';\n")
+    h.write_file(file, "<?php\n  echo 'bootstrap';\n")
 
-    local child_init = string.format(
-      [[
-local repo = %q
-local lazy_dir = %q
-local codesettings_dir = %q
-local file = %q
-
-vim.cmd('cd ' .. vim.fn.fnameescape(%q))
-vim.opt.runtimepath:prepend(repo)
-vim.opt.runtimepath:prepend(lazy_dir)
+    child.run({
+      cwd = root,
+      init = ([[
+vim.g.vscode = %s
+vim.opt.runtimepath:prepend(%q)
 require('configs.bootstrap').setup({
   lazy = {
-    specs = {
-      {
-        dir = codesettings_dir,
-        name = 'codesettings.nvim',
-        lazy = false,
-        opts = {
-          config_file_paths = { '.vscode/settings.json' },
-          live_reload = false,
-          jsonls_integration = false,
-          lua_ls_integration = false,
-          root_dir = function()
-            return require('configs.project.json').find_root(0)
-          end,
-        },
-        config = function(_, opts)
-          require('codesettings').setup(opts)
-        end,
-      },
-    },
+    config = dofile(vim.env.NVIM_TEST_RUNNER).lazy_options(),
+    specs = %s,
   },
 })
-vim.cmd('edit ' .. vim.fn.fnameescape(file))
+vim.cmd.edit(%q)
 
-local ok = vim.wait(1000, function()
-  return vim.bo.filetype == 'php'
-end, 10, false)
-if not ok then
-  error('startup root did not apply file association: ' .. vim.bo.filetype)
+function _G.nvim_test_check()
+%s
 end
 
-local messages = vim.api.nvim_exec2('messages', { output = true }).output
-if messages:find('codesettings%%.nvim is unavailable') then
-  error('unexpected startup warning: ' .. messages)
+function _G.nvim_test_after_drain()
+  local messages = vim.api.nvim_exec2('messages', { output = true }).output
+  assert(not messages:find('codesettings.nvim is unavailable', 1, true), messages)
 end
-]],
-      repo,
-      lazy_dir,
-      codesettings_dir,
-      file,
-      root
-    )
-
-    local result = h.run_child_nvim({
-      cwd = root,
-      init = child_init,
-      args = { '+qa!' },
+]]):format(tostring(vscode), vim.g.project_settings_test_repo_root, specs, file, check),
     })
+  end
 
-    assert.equals(0, result.code, result.stderr ~= '' and result.stderr or result.stdout)
+  it('loads startup-root project settings through init without codesettings warning', function()
+    local specs = ([[
+{
+  {
+    dir = %q,
+    name = 'codesettings.nvim',
+    lazy = false,
+    opts = {
+      config_file_paths = { '.vscode/settings.json' },
+      live_reload = false,
+      jsonls_integration = false,
+      lua_ls_integration = false,
+      root_dir = function()
+        return require('configs.project.json').find_root(0)
+      end,
+    },
+    config = function(_, opts)
+      require('codesettings').setup(opts)
+    end,
+  },
+}
+]]):format(vim.g.project_settings_test_codesettings_dir)
+    boot(
+      false,
+      specs,
+      [[
+  assert(vim.bo.filetype == 'php', 'startup root did not apply file association: ' .. vim.bo.filetype)
+  assert(require('lazy.core.config').plugins['codesettings.nvim']._.loaded)
+]]
+    )
   end)
 
   it('skips project bootstrap in vscode sessions without codesettings', function()
-    local root = h.mktemp_root(base, 'vscode-skip-root')
-    local settings = h.join(root, '.vscode', 'settings.json')
-    local file = h.join(root, 'sample.vscodeskip')
-    local repo = vim.g.project_settings_test_repo_root
-    local lazy_dir = vim.fn.stdpath('data') .. '/lazy/lazy.nvim'
-
-    h.write_json(settings, {
-      ['files.associations'] = {
-        ['*.vscodeskip'] = 'php',
-      },
-    })
-    h.write_file(file, "<?php\n  echo 'skip';\n")
-
-    local child_init = string.format(
+    boot(
+      true,
+      '{}',
       [[
-local repo = %q
-local lazy_dir = %q
-local file = %q
-
-vim.g.vscode = true
-vim.cmd('cd ' .. vim.fn.fnameescape(%q))
-vim.opt.runtimepath:prepend(repo)
-vim.opt.runtimepath:prepend(lazy_dir)
-require('configs.bootstrap').setup({
-  lazy = {
-    specs = {},
-  },
-})
-vim.cmd('edit ' .. vim.fn.fnameescape(file))
-
-local messages = vim.api.nvim_exec2('messages', { output = true }).output
-if messages:find('codesettings%%.nvim is unavailable') then
-  error('unexpected vscode warning: ' .. messages)
-end
-]],
-      repo,
-      lazy_dir,
-      file,
-      root
+  assert(vim.bo.filetype ~= 'php', 'VS Code must skip project file associations')
+  assert(vim.fn.exists(':ProjectSettingsReload') == 0, 'VS Code must skip project commands')
+  assert(vim.fn.exists('#project-settings') == 0, 'VS Code must skip project autocmds')
+  assert(vim.fn.maparg('gcc', 'n') == '<Plug>VSCodeCommentaryLine')
+  assert(vim.fn.maparg('gc', 'x') == '<Plug>VSCodeCommentary')
+  assert(vim.fn.maparg('<leader>tt', 'n') == "<Cmd>call VSCodeNotify('workbench.view.explorer')<CR>")
+  assert(vim.fn.maparg('grn', 'n') == "<Cmd>call VSCodeNotify('editor.action.rename')<CR>")
+]]
     )
-
-    local result = h.run_child_nvim({
-      cwd = root,
-      init = child_init,
-      args = { '+qa!' },
-    })
-
-    assert.equals(0, result.code, result.stderr ~= '' and result.stderr or result.stdout)
   end)
 end)

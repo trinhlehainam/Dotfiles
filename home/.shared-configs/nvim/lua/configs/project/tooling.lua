@@ -110,9 +110,7 @@ local function parse_tool_args(relpath, scope, raw)
   end
 
   local parsed = {}
-  for _, key in ipairs(common.sorted_keys(raw)) do
-    local value = raw[key]
-
+  for key, value in vim.spairs(raw) do
     if key == 'args' then
       local args = parse_string_list(relpath, ('%s.args'):format(scope), value, true)
       if args then
@@ -142,12 +140,12 @@ local function parse_tooling_defaults(raw, defaults)
     return
   end
 
-  for _, key in ipairs(common.sorted_keys(raw)) do
+  for key, value in vim.spairs(raw) do
     if key == 'format_on_save' then
       parse_boolean_setting(
         TOOLING_SETTINGS,
         'defaults.format_on_save',
-        raw[key],
+        value,
         defaults,
         'format_on_save'
       )
@@ -155,7 +153,7 @@ local function parse_tooling_defaults(raw, defaults)
       parse_boolean_setting(
         TOOLING_SETTINGS,
         'defaults.lint_on_save',
-        raw[key],
+        value,
         defaults,
         'lint_on_save'
       )
@@ -176,9 +174,7 @@ local function parse_tooling_filetype(filetype, raw)
 
   local parsed = {}
 
-  for _, key in ipairs(common.sorted_keys(raw)) do
-    local value = raw[key]
-
+  for key, value in vim.spairs(raw) do
     if key == 'formatters' then
       parsed.formatters =
         parse_name_list(TOOLING_SETTINGS, ('filetypes.%s.formatters'):format(filetype), value)
@@ -224,27 +220,19 @@ local function load_tooling_settings(root)
     linters = {},
   }
 
-  for _, key in ipairs(common.sorted_keys(raw)) do
-    local value = raw[key]
-
+  for key, value in vim.spairs(raw) do
     if key == 'defaults' then
       parse_tooling_defaults(value, tooling.defaults)
     elseif key == 'filetypes' and is_object(value) then
-      for _, filetype in ipairs(common.sorted_keys(value)) do
-        local parsed = parse_tooling_filetype(filetype, value[filetype])
+      for filetype, settings in vim.spairs(value) do
+        local parsed = parse_tooling_filetype(filetype, settings)
         if parsed then
           tooling.filetypes[filetype] = parsed
         end
       end
-    elseif key == 'formatters' and is_object(value) then
-      for _, name in ipairs(common.sorted_keys(value)) do
-        tooling.formatters[name] =
-          parse_tool_args(TOOLING_SETTINGS, ('formatters.%s'):format(name), value[name])
-      end
-    elseif key == 'linters' and is_object(value) then
-      for _, name in ipairs(common.sorted_keys(value)) do
-        tooling.linters[name] =
-          parse_tool_args(TOOLING_SETTINGS, ('linters.%s'):format(name), value[name])
+    elseif (key == 'formatters' or key == 'linters') and is_object(value) then
+      for name, args in vim.spairs(value) do
+        tooling[key][name] = parse_tool_args(TOOLING_SETTINGS, ('%s.%s'):format(key, name), args)
       end
     else
       warn_ignored(key)
@@ -472,16 +460,6 @@ local function ensure_lint_overrides(tooling)
       end
     end
   end
-end
-
----@param bufnr integer
-function M.ensure_conform_overrides(bufnr)
-  ensure_conform_overrides(get_tooling_settings(bufnr))
-end
-
----@param bufnr integer
-function M.ensure_lint_overrides(bufnr)
-  ensure_lint_overrides(get_tooling_settings(bufnr))
 end
 
 ---@param bufnr integer

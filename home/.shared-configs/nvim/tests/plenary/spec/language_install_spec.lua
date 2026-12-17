@@ -37,6 +37,16 @@ describe('language installation', function()
     require('features.language_install').setup()
   end
 
+  local function observe_ready_packages()
+    local installer = require('utils.mason_install')
+    local is_ready, observed = installer.is_ready, {}
+    installer.is_ready = function(name)
+      observed[name] = true
+      return is_ready(name)
+    end
+    return observed
+  end
+
   before_each(function()
     saved = {}
     for _, name in ipairs(modules) do
@@ -103,16 +113,11 @@ describe('language installation', function()
     state.seed('pyright')
     setup()
     drain()
-    local installer = require('utils.mason_install')
-    local is_ready, checked = installer.is_ready, {}
-    installer.is_ready = function(name)
-      checked[name] = (checked[name] or 0) + 1
-      return is_ready(name)
-    end
+    local observed = observe_ready_packages()
     state.finish('ruff', true)
     drain()
     assert.same({ pyright = 1, ruff = 1 }, enabled)
-    assert.is_nil(checked.pyright)
+    assert.is_nil(observed.pyright)
   end)
 
   it('rechecks only the opened language when packages are already installed', function()
@@ -120,16 +125,11 @@ describe('language installation', function()
     -- Another Neovim process can install packages without this registry emitting events.
     state.seed('pyright')
     state.seed('ruff')
-    local installer = require('utils.mason_install')
-    local is_ready, checked = installer.is_ready, {}
-    installer.is_ready = function(name)
-      checked[name] = true
-      return is_ready(name)
-    end
+    local observed = observe_ready_packages()
     buffer('python')
     drain()
     assert.same({ pyright = 1, ruff = 1 }, enabled)
-    assert.same({ pyright = true, ruff = true }, checked)
+    assert.same({ pyright = true, ruff = true }, observed)
   end)
 
   it('installs only an opened language once across multiple buffers', function()

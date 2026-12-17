@@ -195,8 +195,9 @@ describe('LSP server setup', function()
     require('configs.plugins.nvim-lspconfig')
 
     local first, sent_a = start_client('lua_ls', { root_dir = a })
+    local uri_b = vim.uri_from_fname(b)
     local _, sent_b = start_client('lua_ls', {
-      workspace_folders = { { uri = vim.uri_from_fname(b), name = 'workspace-b' } },
+      workspace_folders = { { uri = uri_b, name = 'workspace-b' } },
     })
     local _, sent_go = start_client('gopls', { root_dir = a })
     local single, sent_single = start_client('lua_ls', {})
@@ -204,7 +205,9 @@ describe('LSP server setup', function()
     local settings_a = { Lua = { workspace = { library = { a .. '/lib' } } } }
     assert.same(settings_a, sent_a.settings)
     assert.same(settings_a, first.settings)
-    assert.same({ Lua = { workspace = { library = { b .. '/lib' } } } }, sent_b.settings)
+    -- Neovim 0.12 decodes file URIs with backslashes on Windows.
+    local library_b = { vim.uri_to_fname(uri_b) .. '/lib' }
+    assert.same({ Lua = { workspace = { library = library_b } } }, sent_b.settings)
     assert.same({ gopls = { gofumpt = true } }, sent_go.settings)
     assert.same({}, single.settings)
     assert.is_nil(sent_single.settings)

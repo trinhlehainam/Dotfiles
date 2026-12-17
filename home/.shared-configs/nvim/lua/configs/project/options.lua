@@ -60,9 +60,7 @@ local function parse_filetype_settings_block(filetype, raw, filetype_settings)
   end
 
   local settings = {}
-  for _, nested_key in ipairs(common.sorted_keys(editor_settings)) do
-    local value = editor_settings[nested_key]
-
+  for nested_key, value in vim.spairs(editor_settings) do
     if
       (nested_key == 'insertSpaces' or nested_key == 'editor.insertSpaces')
       and type(value) == 'boolean'
@@ -125,7 +123,7 @@ local function load_filetype_settings(root)
     end
   end
   local single_language = {}
-  for _, selector in ipairs(common.sorted_keys(raw)) do
+  for selector, value in vim.spairs(raw) do
     if type(selector) == 'string' and selector:match('^%[') then
       local languages = {}
       local rest = selector:gsub('%[([^%[%]]+)%]', function(language)
@@ -135,7 +133,7 @@ local function load_filetype_settings(root)
       if rest == '' then
         local target = #languages == 1 and single_language or filetype_settings
         for _, language in ipairs(languages) do
-          parse_filetype_settings_block(language, raw[selector], target)
+          parse_filetype_settings_block(language, value, target)
         end
       end
     end

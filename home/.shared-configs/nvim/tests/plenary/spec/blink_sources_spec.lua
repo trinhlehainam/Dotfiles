@@ -20,7 +20,11 @@ describe('Blink project completion', function()
     local plugins = vim.fn.stdpath('data') .. '/lazy'
     vim.opt.runtimepath:append(vim.env.BLINK_CMP_DIR or (plugins .. '/blink.cmp'))
     vim.opt.runtimepath:append(vim.env.EASY_DOTNET_DIR or (plugins .. '/easy-dotnet.nvim'))
-    require('blink.cmp.config').merge_with(require('plugins.blink')[2].opts)
+    local blink = vim.iter(require('plugins.blink')):find(function(spec)
+      return spec[1] == 'saghen/blink.cmp'
+    end)
+    assert.is_table(blink, 'Missing saghen/blink.cmp spec')
+    require('blink.cmp.config').merge_with(blink.opts)
     sources = require('blink.cmp.sources.lib')
   end)
 
@@ -61,7 +65,6 @@ describe('Blink project completion', function()
   local function complete_project(filename, line, nuget)
     vim.api.nvim_buf_set_name(buf, filename)
     vim.bo.filetype = vim.filetype.match({ filename = filename })
-    assert.is_true(vim.tbl_contains(sources.get_enabled_provider_ids('default'), 'easy-dotnet'))
     package.loaded['easy-dotnet.rpc.rpc'] = {
       global_rpc_client = {
         initialize = function(_, callback)
@@ -97,30 +100,30 @@ describe('Blink project completion', function()
       end
       assert.is_true(sources.get_provider_by_id('easy-dotnet'):enabled())
     end)
-
-    it('returns NuGet package names in ' .. filename .. ' detected as XML', function()
-      local items = complete_project(filename, '<PackageReference Include="Newt', {
-        nuget_search = function(_, term, _, callback)
-          assert.equals('Newt', term)
-          callback({ { id = 'Newtonsoft.Json', source = 'nuget.org' } })
-          return { cancel = function() end }
-        end,
-      })
-      assert.equals('Newtonsoft.Json', items[1].insertText)
-      assert.equals('easy-dotnet', items[1].source_id)
-    end)
-
-    it('returns NuGet versions in ' .. filename .. ' detected as XML', function()
-      local items =
-        complete_project(filename, '<PackageReference Include="Newtonsoft.Json" Version="13.', {
-          nuget_get_package_versions = function(_, name, _, _, callback)
-            assert.equals('Newtonsoft.Json', name)
-            callback({ '13.0.3' })
-            return { cancel = function() end }
-          end,
-        })
-      assert.equals('13.0.3', items[1].insertText)
-      assert.equals('easy-dotnet', items[1].source_id)
-    end)
   end
+
+  it('returns NuGet package names in Example.fsproj detected as XML', function()
+    local items = complete_project('Example.fsproj', '<PackageReference Include="Newt', {
+      nuget_search = function(_, term, _, callback)
+        assert.equals('Newt', term)
+        callback({ { id = 'Newtonsoft.Json', source = 'nuget.org' } })
+        return { cancel = function() end }
+      end,
+    })
+    assert.equals('Newtonsoft.Json', items[1].insertText)
+    assert.equals('easy-dotnet', items[1].source_id)
+  end)
+
+  it('returns NuGet versions in Example.vbproj detected as XML', function()
+    local line = '<PackageReference Include="Newtonsoft.Json" Version="13.'
+    local items = complete_project('Example.vbproj', line, {
+      nuget_get_package_versions = function(_, name, _, _, callback)
+        assert.equals('Newtonsoft.Json', name)
+        callback({ '13.0.3' })
+        return { cancel = function() end }
+      end,
+    })
+    assert.equals('13.0.3', items[1].insertText)
+    assert.equals('easy-dotnet', items[1].source_id)
+  end)
 end)

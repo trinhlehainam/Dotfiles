@@ -23,6 +23,7 @@ describe('on-demand Tree-sitter', function()
     'lua',
     'markdown',
     'markdown_inline',
+    'python',
   }
   local function drain()
     vim.wait(20, function()
@@ -34,11 +35,14 @@ describe('on-demand Tree-sitter', function()
     require('configs.plugins.nvim-treesitter')
     drain()
   end
-  local function open(filetype, buftype)
+  local function open(filetype, buftype, lines)
     local buf = vim.api.nvim_create_buf(false, false)
     buffers[#buffers + 1] = buf
     vim.api.nvim_set_current_buf(buf)
     vim.bo[buf].buftype = buftype or ''
+    if lines then
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    end
     vim.bo[buf].filetype = filetype
     return buf
   end
@@ -56,6 +60,14 @@ describe('on-demand Tree-sitter', function()
     return vim.tbl_contains(started, function(entry)
       return entry.buf == buf and entry.parser == parser
     end, { predicate = true })
+  end
+  local function check_companions(filetype, expected, lines)
+    setup()
+    local buf = open(filetype, nil, lines)
+    drain()
+    assert.same(expected, batches[1].parsers)
+    finish(1)
+    assert.is_true(has_started(buf, filetype))
   end
 
   before_each(function()
@@ -192,33 +204,17 @@ describe('on-demand Tree-sitter', function()
   end)
   it('installs PHP injection parsers even if the host parser already exists', function()
     installed.php = true
-    setup()
-    local buf = open('php')
-    drain()
-    assert.same({ 'css', 'html', 'javascript', 'jsdoc', 'phpdoc', 'regex' }, batches[1].parsers)
-    finish(1)
-    assert.is_true(has_started(buf, 'php'))
+    check_companions('php', { 'css', 'html', 'javascript', 'jsdoc', 'phpdoc', 'regex' })
   end)
   it('includes Vue script/style grammars without installing unrelated languages', function()
-    setup()
-    local buf = open('vue')
-    drain()
-    assert.same(
-      { 'css', 'javascript', 'jsdoc', 'regex', 'scss', 'tsx', 'typescript', 'vue' },
-      batches[1].parsers
+    check_companions(
+      'vue',
+      { 'css', 'javascript', 'jsdoc', 'regex', 'scss', 'tsx', 'typescript', 'vue' }
     )
-    finish(1)
-    assert.is_true(has_started(buf, 'vue'))
   end)
   it('installs Markdown front matter and HTML grammars without arbitrary code fences', function()
     installed.markdown, installed.markdown_inline = true, true
-    setup()
-    local buf = open('markdown')
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '```python', 'print(1)', '```' })
-    drain()
-    assert.same({ 'html', 'toml', 'yaml' }, batches[1].parsers)
-    finish(1)
-    assert.is_true(has_started(buf, 'markdown'))
+    check_companions('markdown', { 'html', 'toml', 'yaml' }, { '```python', 'print(1)', '```' })
     assert.equals(1, #batches)
   end)
   it('queues new languages while a batch runs, avoiding overlapping dependency installs', function()

@@ -9,6 +9,9 @@ local M = {}
 function M.find(bufnr, markers, dependency)
   local name = vim.api.nvim_buf_get_name(bufnr)
   local dir = name ~= '' and vim.fs.dirname(name) or vim.fn.getcwd()
+  -- Buffer paths can resolve symlinks even when the home directory retains its alias.
+  local home = vim.fs.normalize(vim.uv.os_homedir())
+  local resolved_home = vim.fs.normalize(vim.uv.fs_realpath(home) or home)
   while dir do
     for _, marker in ipairs(markers) do
       if vim.uv.fs_stat(vim.fs.joinpath(dir, marker)) then
@@ -38,7 +41,8 @@ function M.find(bufnr, markers, dependency)
     if
       vim.uv.fs_stat(dir .. '/.git')
       or vim.uv.fs_stat(dir .. '/.jj')
-      or dir == vim.fs.normalize(vim.uv.os_homedir())
+      or dir == home
+      or dir == resolved_home
     then
       break
     end

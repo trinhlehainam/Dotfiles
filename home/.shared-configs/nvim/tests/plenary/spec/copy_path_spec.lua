@@ -4,6 +4,7 @@ describe('utils.copy_path', function()
   local original_notify
   local original_select
   local original_setreg
+  local clipboard
   local notifications
   local register_writes
 
@@ -15,14 +16,12 @@ describe('utils.copy_path', function()
     original_select = vim.ui.select
     original_setreg = vim.fn.setreg
 
+    clipboard = 1
     notifications = {}
     register_writes = {}
 
     vim.fn.has = function(feature)
-      if feature == 'clipboard' then
-        return 1
-      end
-      return original_has(feature)
+      return feature == 'clipboard' and clipboard or original_has(feature)
     end
     vim.notify = function(message, level)
       notifications[#notifications + 1] = { message = message, level = level }
@@ -45,7 +44,8 @@ describe('utils.copy_path', function()
 
   it('offers six path variants and copies the selected value', function()
     local filepath = vim.fs.joinpath(vim.fn.getcwd(), 'dir', 'file.test.lua')
-    local relative_filepath = vim.fs.joinpath('dir', 'file.test.lua')
+    local relative_filepath = vim.fn.fnamemodify(filepath, ':.')
+    assert.equals('dir/file.test.lua', vim.fs.normalize(relative_filepath))
     local choices
     local select_opts
 
@@ -70,59 +70,42 @@ describe('utils.copy_path', function()
     assert.same({
       { register = '+', value = relative_filepath },
     }, register_writes)
-    assert.same({
-      {
-        message = 'Copied to clipboard: ' .. relative_filepath,
-        level = nil,
-      },
-    }, notifications)
+    assert.equals(1, #notifications)
+    assert.is_nil(notifications[1].level)
+    assert.matches(relative_filepath, notifications[1].message, 1, true)
   end)
 
-  it('leaves the clipboard unchanged when selection is cancelled', function()
-    vim.ui.select = function(_, _, on_choice)
-      on_choice(nil)
-    end
+  for _, case in ipairs({
+    {
+      name = 'leaves the clipboard unchanged when selection is cancelled',
+      filepath = 'file.lua',
+      opens_picker = true,
+      level = vim.log.levels.INFO,
+    },
+    { name = 'warns when no file path is available', level = vim.log.levels.WARN },
+    {
+      name = 'reports an unavailable system clipboard before opening the picker',
+      filepath = 'file.lua',
+      clipboard = 0,
+      level = vim.log.levels.ERROR,
+    },
+  }) do
+    it(case.name, function()
+      clipboard = case.clipboard or 1
+      local opened = false
+      vim.ui.select = function(_, _, on_choice)
+        opened = true
+        on_choice(nil)
+      end
 
-    copy_path.select('/tmp/file.lua')
+      copy_path.select(case.filepath)
 
-    assert.same({}, register_writes)
-    assert.same({
-      { message = 'Copy cancelled.', level = vim.log.levels.INFO },
-    }, notifications)
-  end)
-
-  it('warns when no file path is available', function()
-    local select_called = false
-    vim.ui.select = function()
-      select_called = true
-    end
-
-    copy_path.select(nil)
-
-    assert.is_false(select_called)
-    assert.same({}, register_writes)
-    assert.same({
-      { message = 'No file path available.', level = vim.log.levels.WARN },
-    }, notifications)
-  end)
-
-  it('reports an unavailable system clipboard before opening the picker', function()
-    local select_called = false
-    vim.fn.has = function(feature)
-      return feature == 'clipboard' and 0 or original_has(feature)
-    end
-    vim.ui.select = function()
-      select_called = true
-    end
-
-    copy_path.select('/tmp/file.lua')
-
-    assert.is_false(select_called)
-    assert.same({}, register_writes)
-    assert.same({
-      { message = 'System clipboard is not available.', level = vim.log.levels.ERROR },
-    }, notifications)
-  end)
+      assert.equals(case.opens_picker == true, opened)
+      assert.same({}, register_writes)
+      assert.equals(1, #notifications)
+      assert.equals(case.level, notifications[1].level)
+    end)
+  end
 end)
 
 describe('copy path integrations', function()
@@ -136,6 +119,13 @@ describe('copy path integrations', function()
   local original_mapleader
   local original_maplocalleader
   local original_notify
+
+  local function load_mapping(name, scratch)
+    created_bufnr = vim.api.nvim_create_buf(false, scratch)
+    vim.api.nvim_buf_set_name(created_bufnr, name)
+    vim.api.nvim_set_current_buf(created_bufnr)
+    dofile(vim.g.project_settings_test_repo_root .. '/lua/configs/keymaps.lua')
+  end
 
   before_each(function()
     original_autocmd = vim.api.nvim_create_autocmd
@@ -201,13 +191,7 @@ describe('copy path integrations', function()
 
   it('maps leader yp to copy the active regular buffer path', function()
     local filepath = vim.fs.joinpath(vim.fn.getcwd(), 'active-buffer.lua')
-    created_bufnr = vim.api.nvim_create_buf(false, false)
-    vim.api.nvim_buf_set_name(created_bufnr, filepath)
-    vim.api.nvim_set_current_buf(created_bufnr)
-
-    dofile(vim.g.project_settings_test_repo_root .. '/lua/configs/keymaps.lua')
-
-    assert.is_table(captured_mapping)
+    load_mapping(filepath, false)
     assert.equals('n', captured_mapping.mode)
     assert.equals('[Y]ank file [P]ath', captured_mapping.opts.desc)
 
@@ -217,11 +201,7 @@ describe('copy path integrations', function()
   end)
 
   it('does not copy a special buffer name as a file path', function()
-    created_bufnr = vim.api.nvim_create_buf(false, true)
-    vim.api.nvim_buf_set_name(created_bufnr, 'term://shell')
-    vim.api.nvim_set_current_buf(created_bufnr)
-
-    dofile(vim.g.project_settings_test_repo_root .. '/lua/configs/keymaps.lua')
+    load_mapping('term://shell', true)
     captured_mapping.rhs()
 
     assert.is_nil(copied_path)

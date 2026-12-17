@@ -1,7 +1,9 @@
 local log = require('utils.log')
-local editor = require('configs.project.editor')
+local detector = require('configs.project.detector')
+local options = require('configs.project.options')
 local project_json = require('configs.project.json')
 local tooling = require('configs.project.tooling')
+local vscode_settings = require('configs.project.vscode_settings')
 
 local M = {}
 
@@ -11,12 +13,19 @@ local setup_done = false
 local function create_reload_command()
   local ok, err = pcall(vim.api.nvim_create_user_command, 'ProjectSettingsReload', function()
     project_json.invalidate()
-    editor.invalidate()
+    vscode_settings.invalidate()
+    detector.invalidate()
+    options.invalidate()
     tooling.invalidate()
 
     -- Refresh open buffers after invalidation so filetype associations and
     -- buffer-local editor options reflect the new JSON immediately.
-    editor.refresh_open_buffers()
+    for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_loaded(bufnr) then
+        detector.redetect_filetype(bufnr)
+        options.apply_filetype_settings(bufnr)
+      end
+    end
 
     local message = 'Project settings reloaded'
     if #vim.lsp.get_clients() > 0 then
@@ -36,15 +45,15 @@ function M.setup()
   end
 
   create_reload_command()
-  editor.setup(vim.api.nvim_create_augroup('project-settings', { clear = true }))
+  local group = vim.api.nvim_create_augroup('project-settings', { clear = true })
+  detector.setup(group)
+  options.setup(group)
   setup_done = true
 end
 
-M.ensure_conform_overrides = tooling.ensure_conform_overrides
-M.ensure_lint_overrides = tooling.ensure_lint_overrides
 M.get_project_formatters = tooling.get_formatters
 M.get_project_linters = tooling.get_linters
-M.get_editor_format_on_save = editor.get_format_on_save
+M.get_editor_format_on_save = options.get_filetype_format_on_save
 M.get_tooling_format_on_save = tooling.get_format_on_save
 M.get_tooling_lint_on_save = tooling.get_lint_on_save
 

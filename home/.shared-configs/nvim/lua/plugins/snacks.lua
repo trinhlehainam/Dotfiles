@@ -208,21 +208,7 @@ return {
 
   init = function()
     if vim.fn.has('win32') == 1 then
-      -- NOTE: because scoop doesn't update nushell frequently, use powershell instead
-      -- if vim.fn.executable('nu') == 1 then
-      --   -- Ref: https://github.com/neovim/neovim/issues/19648#issuecomment-1212295560
-      --   local nushell_options = {
-      --     shell = 'nu',
-      --     shellcmdflag = '-c',
-      --     shellquote = '',
-      --     shellxquote = '',
-      --   }
-      --
-      --   for option, value in pairs(nushell_options) do
-      --     vim.opt[option] = value
-      --   end
-      -- else
-      -- Change default shell to powershell on Windows
+      -- Use PowerShell on Windows with UTF-8 input and output.
       -- Ref: https://github.com/akinsho/toggleterm.nvim/wiki/Tips-and-Tricks#using-toggleterm-with-powershell
       local powershell_options = {
         shell = vim.fn.executable('pwsh') == 1 and 'pwsh' or 'powershell',
