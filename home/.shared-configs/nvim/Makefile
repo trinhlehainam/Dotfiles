@@ -49,7 +49,14 @@ test-plugin-load:
 	export XDG_CONFIG_HOME="$$stage/config" XDG_DATA_HOME="$$stage/data"; \
 	export XDG_STATE_HOME="$$stage/state" XDG_CACHE_HOME="$$stage/cache"; \
 	export NVIM_TEST_STAGE="$$stage" NVIM_LOG_FILE="$$stage/launcher.log" TMPDIR="$$stage"; \
+	nvim=$$(command -v nvim); \
+	data_name=$$("$$nvim" --headless --noplugin -u NONE -i NONE \
+		-c 'lua io.write(vim.fs.basename(vim.fn.stdpath("data")))' -c 'qa!'); \
+	case "$$data_name" in \
+		nvim|nvim-data) ;; \
+		*) echo "Unexpected Neovim data directory name: '$$data_name'" >&2; exit 1 ;; \
+	esac; \
 	mkdir -p "$$XDG_DATA_HOME"; \
-	cp -RP "$$NVIM_TEST_DATA_DIR/." "$$XDG_DATA_HOME/nvim"; \
+	cp -RP "$$NVIM_TEST_DATA_DIR/." "$$XDG_DATA_HOME/$$data_name"; \
 	cp "$$NVIM_TEST_LOCKFILE" "$$stage/lazy-lock.json"; \
-	"$$(command -v nvim)" --headless --noplugin -u NONE -i NONE -l tests/plenary/integration/plugin_load.lua
+	"$$nvim" --headless --noplugin -u NONE -i NONE -l tests/plenary/integration/plugin_load.lua
