@@ -62,6 +62,22 @@ describe('optional language project detection', function()
     assert.is_nil(require('utils.tool_root').find(buf, { 'biome.json' }))
   end)
 
+  it('stops at a symlinked home while accepting a marker in home', function()
+    vim.fn.delete(root .. '/repo/.git', 'd')
+    local link = root .. '/home'
+    assert(
+      vim.uv.fs_symlink(root .. '/repo', link, { dir = true, junction = vim.fn.has('win32') == 1 })
+    )
+    vim.uv.os_homedir = function()
+      return link
+    end
+    local find = require('utils.tool_root').find
+    write(root .. '/biome.json', '{}')
+    assert.is_nil(find(buf, { 'biome.json' }))
+    write(root .. '/repo/biome.json', '{}')
+    assert.equals(root .. '/repo', find(buf, { 'biome.json' }))
+  end)
+
   it('preserves upstream Biome monorepo roots and the project-pinned binary', function()
     local lspconfig = vim.env.LSPCONFIG_DIR or (vim.fn.stdpath('data') .. '/lazy/nvim-lspconfig')
     vim.opt.runtimepath:append(lspconfig)
