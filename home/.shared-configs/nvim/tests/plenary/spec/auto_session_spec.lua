@@ -118,6 +118,7 @@ vim.cmd('qa!')
     end
     root = vim.fn.tempname()
     vim.fn.mkdir(root .. '/swap', 'p')
+    root = vim.fs.normalize(assert(vim.uv.fs_realpath(root)))
     source = root .. '/source.md'
     session = root .. '/session.vim'
     vim.fn.writefile({ '# Session test' }, source)
@@ -201,7 +202,7 @@ vim.cmd('qa!')
     }, session)
 
     assert.is_true(restore_session())
-    assert.equals(renamed, vim.api.nvim_buf_get_name(0))
+    assert.equals(renamed, vim.fs.normalize(vim.api.nvim_buf_get_name(0)))
     assert.is_true(vim.bo.swapfile)
   end)
 

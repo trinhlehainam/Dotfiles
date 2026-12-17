@@ -6,8 +6,9 @@ describe('Obsidian vault discovery', function()
   local root, buf, marker
 
   before_each(function()
-    root = vim.fs.normalize(vim.fn.tempname())
+    root = vim.fn.tempname()
     vim.fn.mkdir(root, 'p')
+    root = vim.fs.normalize(assert(vim.uv.fs_realpath(root)))
     buf = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_set_current_buf(buf)
   end)

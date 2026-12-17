@@ -10,6 +10,7 @@ describe('optional language project detection', function()
     original_normalize = vim.fs.normalize
     root = vim.fn.tempname()
     vim.fn.mkdir(root .. '/repo/src', 'p')
+    root = vim.fs.normalize(assert(vim.uv.fs_realpath(root)))
     vim.fn.mkdir(root .. '/repo/.git', 'p')
     buf = vim.api.nvim_create_buf(false, false)
     vim.api.nvim_buf_set_name(buf, root .. '/repo/src/file.ts')
