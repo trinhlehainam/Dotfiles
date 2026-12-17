@@ -4,7 +4,7 @@ return {
   lazy = false,
   init = function()
     -- :mksession names special-buffer placeholders with :file before restoring their options.
-    -- BufFilePre still sees an empty name, so matching a Reader URI here cannot work.
+    -- BufFilePre still sees an empty name, so we cannot filter by URI scheme here.
     -- auto_session_spec.lua covers this internal flag. A failed restore can leave g:SessionLoad set.
     vim.api.nvim_create_autocmd('BufFilePre', {
       group = vim.api.nvim_create_augroup('auto-session-placeholders', { clear = true }),

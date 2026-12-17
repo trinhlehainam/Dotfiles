@@ -31,6 +31,5 @@ Source and setup errors and error-level notifications fail the check. It collect
 ## Compatibility pins
 
 - `barbar.nvim` is pinned to `337ecfadb8bf005050990bf2f624dc4fc828dabd` for its guard around `BufModifiedSet`. Return to a version range once a release tag includes the guard. On 0.13 the spec defers redraws from `OptionSet` for `modified` so a hidden edit keeps the visible buffer highlighted. Running `:BarbarDisable` and then `:BarbarEnable` resets this workaround until the next Neovim start. Remove the delay once upstream handles hidden edits correctly. [Pinned event handling](https://github.com/romgrk/barbar.nvim/blob/337ecfadb8bf005050990bf2f624dc4fc828dabd/lua/barbar/events.lua#L196-L213)
-- `markdown-table-wrap.nvim` is pinned to `d24b66b80ba43f93c1fbc80e9408acc71dc05fcc`. On 0.13 local compatibility hooks register `OptionSet` for `modified` and keep `BufWritePost` as a separate handler. Remove the hooks after pinning an upstream fix for issue #11 and verifying Reader activation from a Markdown file and from a restored session. [Upstream issue #11](https://github.com/ice345/markdown-table-wrap.nvim/issues/11)
 
 Update the plugin spec's `commit` and its entry in `tests/plugins.lock` together. Run `make test-ci` and `make test-plugin-load` on both builds. [Updating an existing install](../doc/language-tooling.md)

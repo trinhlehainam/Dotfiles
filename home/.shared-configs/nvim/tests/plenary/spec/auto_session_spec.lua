@@ -1,5 +1,5 @@
 describe('session buffer restoration', function()
-  local reader_uri = 'markdown-table-wrap://reader/v1/98/%2Ftmp%2Fsession-test.md'
+  local placeholder_uri = 'example://session/preview'
   local auto_session_dir = vim.env.AUTO_SESSION_DIR
     or (vim.fn.stdpath('data') .. '/lazy/auto-session')
   assert(vim.fn.isdirectory(auto_session_dir) == 1, 'auto-session missing; set AUTO_SESSION_DIR')
@@ -21,20 +21,20 @@ describe('session buffer restoration', function()
     return auto_session.restore_session_file(session, { show_message = false })
   end
 
-  local function save_session(with_reader)
+  local function save_session(with_placeholder)
     vim.cmd.edit(source)
     local source_buf = vim.api.nvim_get_current_buf()
-    local reader_buf
-    if with_reader then
-      reader_buf = vim.api.nvim_create_buf(false, true)
-      vim.bo[reader_buf].buftype = 'acwrite'
-      vim.bo[reader_buf].swapfile = false
-      vim.api.nvim_buf_set_name(reader_buf, reader_uri)
-      vim.api.nvim_set_current_buf(reader_buf)
+    local placeholder
+    if with_placeholder then
+      placeholder = vim.api.nvim_create_buf(false, true)
+      vim.bo[placeholder].buftype = 'acwrite'
+      vim.bo[placeholder].swapfile = false
+      vim.api.nvim_buf_set_name(placeholder, placeholder_uri)
+      vim.api.nvim_set_current_buf(placeholder)
     end
     vim.cmd.mksession({ session, bang = true })
-    if reader_buf then
-      vim.api.nvim_buf_delete(reader_buf, { force = true })
+    if placeholder then
+      vim.api.nvim_buf_delete(placeholder, { force = true })
     end
     vim.api.nvim_buf_delete(source_buf, { force = true })
   end
@@ -153,16 +153,17 @@ vim.cmd('qa!')
     vim.fn.delete(root, 'rf')
   end)
 
-  it('restores reader placeholders without opening or deleting their stale swap', function()
+  it('restores special-buffer placeholders without opening or deleting their stale swap', function()
     save_session(true)
-    local stale_swap = leave_swap(reader_uri)
+    local stale_swap = leave_swap(placeholder_uri)
 
     assert.is_true(restore_session())
     assert.is_true(require('auto-session.config').auto_save)
-    assert.equals(reader_uri, vim.api.nvim_buf_get_name(0))
+    assert.equals(placeholder_uri, vim.api.nvim_buf_get_name(0))
     assert.is_false(vim.bo.swapfile)
     assert.equals('', vim.fn.swapname(vim.api.nvim_get_current_buf()))
-    assert.same({ stale_swap }, vim.fn.glob(root .. '/swap/*', false, true))
+    local swaps = vim.fn.glob(root .. '/swap/*', false, true)
+    assert.same({ vim.fs.normalize(stale_swap) }, vim.tbl_map(vim.fs.normalize, swaps))
   end)
 
   it('keeps swap enabled for real files restored by a session', function()
@@ -170,7 +171,7 @@ vim.cmd('qa!')
 
     assert.is_true(restore_session())
 
-    assert.equals(source, vim.api.nvim_buf_get_name(0))
+    assert.equals(vim.fs.normalize(source), vim.fs.normalize(vim.api.nvim_buf_get_name(0)))
     assert.is_true(vim.bo.swapfile)
   end)
 
