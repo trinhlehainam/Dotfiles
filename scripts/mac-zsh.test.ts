@@ -158,7 +158,7 @@ test.skipIf(!zsh)("Yazi wrapper preserves directories and exit status and bypass
       expect(result.code).toBe(0);
       expect(readdirSync(f.env.TMPDIR!)).toEqual([]);
     }
-    const result = f.run('y && [[ $PWD == $HOME ]]', false, { ZSH_TEST_CWD: "" });
+    const result = f.run('y && [[ $PWD -ef $HOME ]]', false, { ZSH_TEST_CWD: "" });
     expect(result.code).toBe(0);
     const dir = join(f.home, "failed exit");
     mkdirSync(dir);
