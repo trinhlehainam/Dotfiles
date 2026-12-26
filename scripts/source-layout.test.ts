@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { resolveSourceStateRoot } from "./chezmoi-paths";
@@ -24,6 +24,13 @@ test("the deployment registry covers the shared tools and points to existing sou
     !statSync(resolve(sourceRoot, path), { throwIfNoEntry: false })?.isDirectory(),
   );
   expect(missing).toEqual([]);
+});
+
+// chezmoi reads the file only from the directory that it is pointed at, and worktree-dev.ts points
+// it at the source state. Older versions can delete that whole directory.
+test("both possible source directories require the same chezmoi version", () => {
+  const version = (dir: string) => readFileSync(join(dir, ".chezmoiversion"), "utf8");
+  expect(version(sourceRoot)).toBe(version(cwd));
 });
 
 test("the Git index contains sources, never the generated file list or removal manifest", () => {

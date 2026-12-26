@@ -50,7 +50,11 @@ type LogWriters = {
   now: () => Date;
 };
 
+/** The chezmoi command that started the hook. `args` is its command line, joined with spaces. */
+export type ChezmoiCommand = { args: string; dir: string; name: string };
+
 export type ReconcileOptions = {
+  command?: ChezmoiCommand;
   hostHome?: string;
   hostKind?: PlatformKind;
   logMode?: LogMode;
@@ -251,39 +255,120 @@ function readPreviousTargets(externalsPath: string): string[] {
   }
 }
 
-type LegacyWrapper = { kind: string; rawPath: string; wrapperPath: string };
+/** A file in a chezmoi source directory that belongs to a shared tool. */
+type SourceFile = { kind: string; legacy: boolean; rawPath: string; sourcePath: string };
 
-function legacyRootFor(sourceStateRoot: string, targetPrefix: string): string {
+function sourceRootFor(sourceStateRoot: string, targetPrefix: string): string {
   return path.join(sourceStateRoot, targetPrefix.replace(/^\./, "dot_"));
 }
 
-/** Finds the include templates that earlier commits generated for every platform. */
-function findLegacyWrappers(tool: ToolConfig, sourceStateRoot: string): LegacyWrapper[] {
-  return Object.entries(tool.targets).flatMap(([kind, { targetPrefix }]) => {
-    const root = legacyRootFor(sourceStateRoot, targetPrefix);
+/** Path of the target that chezmoi derives from a source path, relative to the same directory. */
+function targetNameFor(sourceName: string): string {
+  return sourceName
+    .split("/")
+    .map((name) =>
+      name
+        .replace(/^(?:(?:create|modify|symlink|encrypted|private|readonly|empty|executable|exact|literal)_)*/, "")
+        .replace(/^dot_/, "."),
+    )
+    .join("/")
+    .replace(/(?:\.literal|\.tmpl)+$/, "");
+}
 
-    return listFiles(root)
-      .map((name) => ({
-        kind,
-        rawPath: name.replace(/\.tmpl$/, ""),
-        wrapperPath: path.join(root, name),
-      }))
-      .filter(({ rawPath, wrapperPath }) => {
-        const include = JSON.stringify(path.posix.join(tool.source, rawPath));
-        return (
-          wrapperPath.endsWith(".tmpl") &&
-          readIfExists(wrapperPath) === `{{- include ${include} -}}`
-        );
-      });
+/** Finds include templates from earlier commits, for every platform, and ordinary source files. */
+function findSourceFiles(tool: ToolConfig, sourceStateRoot: string): SourceFile[] {
+  return Object.entries(tool.targets).flatMap(([kind, { targetPrefix }]) => {
+    const root = sourceRootFor(sourceStateRoot, targetPrefix);
+
+    return listFiles(root).flatMap((name) => {
+      const sourcePath = path.join(root, name);
+      const wrappedPath = name.replace(/\.tmpl$/, "");
+      const include = JSON.stringify(path.posix.join(tool.source, wrappedPath));
+      const content = readIfExists(sourcePath);
+      if (content === null) {
+        return []; // Another run just removed it.
+      }
+
+      const legacy = name !== wrappedPath && content === `{{- include ${include} -}}`;
+      return [{ kind, legacy, rawPath: legacy ? wrappedPath : targetNameFor(name), sourcePath }];
+    });
   });
 }
 
-function removeLegacyWrapper({ wrapperPath }: LegacyWrapper): void {
+/** An expected stop, reported without a stack trace. */
+class StopError extends Error {}
+
+/**
+ * chezmoi would open a wrong path for a shared file, or add a second source for it, and then reject
+ * the source state. Stop these commands first, and name the raw file.
+ */
+function assertCommandIsSafe(runtime: ReconcileRuntime, targets: string[], command: ChezmoiCommand): void {
+  const { hostHome, rawRoot, targetPrefix } = runtime;
+  // chezmoi does not quote the arguments, so a path with spaces may span several words.
+  const words = command.args.split(" ");
+  const args = words.flatMap((_, start) =>
+    words.slice(start).map((_, length) => words.slice(start, start + length + 1).join(" ")),
+  );
+  const paths =
+    command.name === "merge-all"
+      ? targets.filter((target) => {
+          const deployed = readIfExists(path.join(hostHome, target));
+          return deployed !== null && deployed !== readIfExists(path.join(rawRoot, target.slice(targetPrefix.length)));
+        })
+      : ["add", "edit", "merge"].includes(command.name)
+        ? args
+            .map((arg) => toPosixPath(path.relative(hostHome, path.resolve(command.dir, arg))))
+            .filter((arg) => targets.some((target) => target === arg || target.startsWith(`${arg}/`)))
+        : [];
+
+  for (const target of paths) {
+    const inTool = target === targetPrefix || target.startsWith(`${targetPrefix}/`);
+    if (inTool || command.name !== "edit") {
+      const rawPath = path.join(rawRoot, inTool ? target.slice(targetPrefix.length) : "");
+      throw new StopError(
+        [
+          `\`chezmoi ${command.name}\` does not work on shared files. Nothing was changed.`,
+          `  requested: ${path.join(hostHome, target)}`,
+          `  edit this instead: ${rawPath}`,
+          ...(command.name === "add" ? ["To add other files, name each one instead of its directory."] : []),
+        ].join("\n"),
+      );
+    }
+  }
+}
+
+/** Files that make chezmoi reject the source state. They may hold the user's text, so keep them. */
+function assertNoLeftovers(runtime: ReconcileRuntime, sourceFiles: SourceFile[], rawPaths: string[]): void {
+  const leftovers = sourceFiles
+    .filter(({ kind, legacy }) => kind === runtime.hostKind && !legacy)
+    .flatMap(({ rawPath, sourcePath }) => {
+      const stray = path.basename(sourcePath) === "create_empty_";
+      return stray || rawPaths.includes(rawPath)
+        ? [{ rawPath: path.join(runtime.rawRoot, stray ? path.dirname(rawPath) : rawPath), sourcePath }]
+        : [];
+    });
+
+  if (leftovers.length > 0) {
+    const shown = leftovers.slice(0, 5);
+    throw new StopError(
+      [
+        `${leftovers.length} file(s) in the chezmoi source clash with shared files. Nothing was changed.`,
+        ...shown.flatMap(({ rawPath, sourcePath }) => [
+          `  shared: ${rawPath}`,
+          `  delete after moving any changes you want to the shared file: rm "${sourcePath}"`,
+        ]),
+        ...(leftovers.length > shown.length ? [`  and ${leftovers.length - shown.length} more`] : []),
+      ].join("\n"),
+    );
+  }
+}
+
+function removeLegacyWrapper({ sourcePath }: SourceFile): void {
   try {
-    rmSync(wrapperPath, { force: true });
+    rmSync(sourcePath, { force: true });
   } catch (error) {
     // Windows reports an error when another run deletes the same file at the same moment.
-    if (existsSync(wrapperPath)) {
+    if (existsSync(sourcePath)) {
       throw error;
     }
   }
@@ -303,18 +388,6 @@ function pruneEmptyDirectories(dir: string): void {
   }
 }
 
-/** Whether an ordinary chezmoi source file, other than an earlier wrapper, provides `target`. */
-function hasOrdinarySource(root: string, target: string, legacyPaths: Set<string>): boolean {
-  const dir = path.join(root, path.posix.dirname(target).replace(/^\./, "dot_"));
-  return listFiles(dir).some(
-    (name) =>
-      !legacyPaths.has(path.join(dir, name)) &&
-      name
-        .replace(/^(?:(?:create|modify|symlink|encrypted|private|readonly|empty|executable|literal)_)*/, "")
-        .replace(/(?:\.literal|\.tmpl)+$/, "") === path.posix.basename(target),
-  );
-}
-
 function overlaps(left: string, right: string): boolean {
   return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
 }
@@ -325,13 +398,18 @@ export async function reconcileAllTools(
 ): Promise<ReconcileAllSummary> {
   validateToolRegistry(toolList);
 
+  const command = options.command ?? {
+    args: process.env.CHEZMOI_ARGS ?? "",
+    dir: process.env.CHEZMOI_COMMAND_DIR ?? process.cwd(),
+    name: process.env.CHEZMOI_COMMAND ?? "",
+  };
   const sourceStateRoot = path.resolve(resolveBasePaths(options, defaultRepoRoot).sourceStateRoot);
   const externalsPath = path.join(sourceStateRoot, ".shared-configs.json");
   const removeManifestPath = path.join(sourceStateRoot, ".chezmoiremove");
 
   // Another run writes the manifest, then the list, then deletes wrappers. Reading in the opposite
   // order means that a file missing from an earlier step is always covered by the next one.
-  const legacyWrappers = toolList.map((tool) => findLegacyWrappers(tool, sourceStateRoot));
+  const sourceFiles = toolList.map((tool) => findSourceFiles(tool, sourceStateRoot));
   const previousTargets = readPreviousTargets(externalsPath);
   const previousRemoveEntries = (readIfExists(removeManifestPath) ?? "").split(/\r?\n/);
   const externals: Externals = {};
@@ -354,22 +432,31 @@ export async function reconcileAllTools(
     }
 
     const prefix = `${targetPrefix}/`;
+    assertCommandIsSafe(runtime, rawPaths.map((rawPath) => prefix + rawPath), command);
+    assertNoLeftovers(runtime, sourceFiles[index]!, rawPaths);
+    const moved = new Set(
+      sourceFiles[index]!
+        .filter(({ kind, legacy }) => !legacy && kind === runtime.hostKind)
+        .map(({ rawPath }) => prefix + rawPath),
+    );
     const previous = new Set([
       ...previousTargets
         .filter((target) => target.startsWith(prefix))
         .map((target) => target.slice(prefix.length)),
-      ...legacyWrappers[index]!
-        .filter(({ kind }) => kind === runtime.hostKind)
+      ...sourceFiles[index]!
+        .filter(({ kind, legacy }) => legacy && kind === runtime.hostKind)
         .map(({ rawPath }) => rawPath),
     ]);
     const added = rawPaths.filter((rawPath) => !previous.has(rawPath));
     const removed = [...previous].filter((rawPath) => !rawPaths.includes(rawPath)).sort();
 
     candidates.push(
-      ...removed.map((rawPath) => prefix + rawPath),
-      ...previousRemoveEntries.filter(
-        (entry) => entry.startsWith(prefix) && existsSync(path.join(hostHome, entry)),
-      ),
+      ...[
+        ...removed.map((rawPath) => prefix + rawPath),
+        ...previousRemoveEntries.filter(
+          (entry) => entry.startsWith(prefix) && existsSync(path.join(hostHome, entry)),
+        ),
+      ].filter((entry) => !moved.has(entry)),
     );
 
     const summary: ReconcileSummary = {
@@ -407,21 +494,16 @@ export async function reconcileAllTools(
 
   // chezmoi rejects removing a path that is also a target, or a parent or child of one.
   const targets = Object.keys(externals);
-  const legacyPaths = new Set(legacyWrappers.flat().map(({ wrapperPath }) => wrapperPath));
   const removeEntries = [...new Set(candidates)]
-    .filter(
-      (entry) =>
-        !targets.some((target) => overlaps(entry, target)) &&
-        !hasOrdinarySource(sourceStateRoot, entry, legacyPaths),
-    )
+    .filter((entry) => !targets.some((target) => overlaps(entry, target)))
     .sort();
 
   writeFileIfChanged(removeManifestPath, removeEntries.map((entry) => `${entry}\n`).join(""));
   writeFileIfChanged(externalsPath, `${JSON.stringify(externals, null, 1)}\n`);
-  legacyWrappers.flat().forEach(removeLegacyWrapper);
+  sourceFiles.flat().filter(({ legacy }) => legacy).forEach(removeLegacyWrapper);
   for (const { targets: platforms } of toolList) {
     for (const { targetPrefix } of Object.values(platforms)) {
-      pruneEmptyDirectories(legacyRootFor(sourceStateRoot, targetPrefix));
+      pruneEmptyDirectories(sourceRootFor(sourceStateRoot, targetPrefix));
     }
   }
 
@@ -451,7 +533,10 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
   try {
     await reconcileAllTools(reconcileOptions);
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.stack ?? error.message : String(error);
+    const message =
+      error instanceof StopError
+        ? error.message
+        : error instanceof Error ? error.stack ?? error.message : String(error);
     writeFallbackError(
       message,
       logPrefix,

@@ -10,12 +10,7 @@ chezmoi apply
 
 Edit Neovim and Yazi in `home/.shared-configs/nvim/` and `home/.shared-configs/yazi/`. chezmoi deploys those files directly, as [externals](https://www.chezmoi.io/reference/special-files/chezmoiexternal-format/) that a hook lists in `home/.shared-configs.json`. Edit WezTerm directly in `home/dot_config/wezterm/`.
 
-Edit the shared files themselves in `home/.shared-configs/`, not with `chezmoi edit` or `merge`. On a shared file, those commands use a wrong source path named `create_empty_` or stop with `create_empty_: invalid path`. On a shared directory, `chezmoi edit` opens all of `home/`. `chezmoi re-add` skips shared files. You can add other files to the same directories as usual.
-
-If chezmoi stops on a shared file, look in `home/dot_config/` (`home/AppData/` on Windows):
-
-- **The error names `create_empty_`:** an editor or merge tool saved that file. Move any changes you want to the shared file, then delete `create_empty_`.
-- **`inconsistent state` after `chezmoi add`:** the command added second copies of shared files, without a prompt. Move any changes you want to the shared files, then delete the copies that the message names.
+Edit the shared files themselves in `home/.shared-configs/`. `chezmoi edit`, `merge` and `add` stop on shared files and name the file to edit, and `chezmoi re-add` skips them. You can add other files to the same directories as usual, one at a time. If a file in the chezmoi source clashes with a shared file, chezmoi stops and prints the command that removes it. Move any changes you want to keep first.
 
 To add a shared tool, create `home/.shared-configs/<tool>/` and put its configuration files there. File names are used as they are: chezmoi prefixes such as `executable_` have no effect. For a file that needs one, move it to an ordinary source file such as `home/dot_config/<tool>/executable_run.sh`. Register the source directory and its Unix and Windows targets. [Tool registry](scripts/tools.config.ts)
 

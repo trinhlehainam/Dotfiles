@@ -15,7 +15,7 @@ let temp: string;
 let repo: string;
 
 const raw = (name: string) => join(repo, "home/.shared-configs/nvim", name);
-const target = (name: string) => join(temp, "home", targetRoot, name);
+const target = (name: string) => join(temp, "ho me", targetRoot, name);
 const read = (path: string) => readFileSync(path, "utf8");
 
 function write(path: string, content: string | Buffer): void {
@@ -24,7 +24,7 @@ function write(path: string, content: string | Buffer): void {
 }
 
 function chezmoi(...args: string[]): { output: string; status: number | null } {
-  const home = join(temp, "home");
+  const home = join(temp, "ho me");
   const result = spawnSync("chezmoi", [
     "--config", join(temp, "config/chezmoi.toml"), "--destination", home,
     "--cache", join(temp, "cache"), "--persistent-state", join(temp, "state.boltdb"), "--no-tty", ...args,
@@ -39,17 +39,27 @@ beforeEach(() => {
   temp = mkdtempSync(join(tmpdir(), "reconcile-chezmoi-"));
   // Spaces and non-ASCII characters must survive in the generated URLs.
   repo = join(temp, "répo #1 100%");
-  mkdirSync(join(temp, "home"));
+  mkdirSync(join(temp, "ho me"));
   cpSync(join(cwd, "scripts"), join(repo, "scripts"), { recursive: true });
-  for (const name of [".chezmoiroot", ".chezmoiversion", ".gitignore", "home/.chezmoiignore", "home/.chezmoiexternal.json.tmpl"]) {
+  for (const name of [".chezmoiroot", ".chezmoiversion", ".gitignore", "home/.chezmoiversion", "home/.chezmoiignore", "home/.chezmoiexternal.json.tmpl"]) {
     mkdirSync(dirname(join(repo, name)), { recursive: true });
     copyFileSync(join(cwd, name), join(repo, name));
   }
   write(join(repo, "home/.shared-configs/yazi/yazi.toml"), "");
   write(raw("init.lua"), "original\n");
   write(raw("other.lua"), "original\n");
+  // Stands in for an editor or merge tool, and saves to its last argument.
+  write(join(temp, "tool.ts"), `
+    import { mkdirSync, writeFileSync } from "node:fs";
+    import { dirname } from "node:path";
+    mkdirSync(dirname(process.argv.at(-1)!), { recursive: true });
+    writeFileSync(process.argv.at(-1)!, "saved by tool\\n");
+  `);
   write(join(temp, "config/chezmoi.toml"), [
     `sourceDir = ${JSON.stringify(repo)}`,
+    "[edit]", `command = ${JSON.stringify(process.execPath)}`, `args = [${JSON.stringify(join(temp, "tool.ts"))}]`,
+    "[merge]", `command = ${JSON.stringify(process.execPath)}`,
+    `args = [${JSON.stringify(join(temp, "tool.ts"))}, "{{ .Destination }}", "{{ .Target }}", "{{ .Source }}"]`,
     "[hooks.read-source-state.pre]", `command = ${JSON.stringify(process.execPath)}`,
     `args = ["run", ${JSON.stringify(join(repo, "scripts/reconcile-configs.ts"))}]`, "",
   ].join("\n"));
@@ -114,19 +124,60 @@ test("a file added beside the shared ones is visible to Git and survives the hoo
   expect(read(join(repo, sourceDir, "lua/mine.lua"))).toBe("mine\n");
 });
 
-test("adding a shared file stops with both sources named and loses neither", () => {
+const sourceFiles = () => readdirSync(join(repo, "home"), { recursive: true }).map(String).sort();
+
+test.each([
+  ["edit init.lua", ["edit"], "init.lua"],
+  ["edit --apply on a nested file", ["edit", "--apply"], "lua/deep/a.lua"],
+  ["edit on a directory", ["edit"], "lua"],
+  ["edit on the tool directory", ["edit"], "."],
+  ["merge", ["merge"], "init.lua"],
+  ["merge-all", ["merge-all"], null],
+  ["add", ["add"], "init.lua"],
+  ["add --force", ["add", "--force"], "init.lua"],
+  ["manage, an alias of add,", ["manage", "--force"], "init.lua"],
+  ["add on a directory", ["add", "--force"], "."],
+] as [string, string[], string | null][])("%s stops before it can misplace text, and names the raw file", (_, command, name) => {
+  write(raw("lua/deep/a.lua"), "a\n");
+  expect(chezmoi("apply")).toMatchObject({ status: 0 });
   write(target("init.lua"), "target edit\n");
-  expect(chezmoi("add", "--force", target("init.lua"))).toMatchObject({ status: 0 });
+  const before = sourceFiles();
+
+  const result = chezmoi(...command, ...(name === null ? [] : [target(name)]));
+  expect(result.status).not.toBe(0);
+  expect(result.output).toContain(`edit this instead: ${raw(name ?? "init.lua")}\n`);
+  expect(result.output).not.toContain("    at ");
+  expect(sourceFiles()).toEqual(before);
+  expect(read(target("init.lua"))).toBe("target edit\n");
+  expect(chezmoi("status")).toMatchObject({ status: 0 });
+});
+
+test("edit and merge still open ordinary files beside the shared ones", () => {
+  const ordinary = join(repo, sourceDir, "mine.lua");
+  write(ordinary, "mine\n");
+  expect(chezmoi("apply")).toMatchObject({ status: 0 });
+  for (const command of ["edit", "merge"]) {
+    write(ordinary, "mine\n");
+    expect(chezmoi(command, target("mine.lua"))).toMatchObject({ status: 0 });
+    expect(read(ordinary)).toBe("saved by tool\n");
+  }
+});
+
+test.each([
+  ["create_empty_", "home/.shared-configs/nvim"],
+  ["init.lua", "home/.shared-configs/nvim/init.lua"],
+  ["private_executable_init.lua", "home/.shared-configs/nvim/init.lua"],
+  ["init.lua.tmpl", "home/.shared-configs/nvim/init.lua"],
+])("a leftover %s keeps its text and is reported with its raw file and a command", (name, rawName) => {
+  const leftover = join(repo, sourceDir, name);
+  write(leftover, "my text\n");
   const result = chezmoi("apply", "--force");
   expect(result.status).not.toBe(0);
-  expect(result.output).toContain("inconsistent state");
-  expect(result.output).toContain(".shared-configs/nvim/init.lua");
-  expect(read(join(repo, sourceDir, "init.lua"))).toBe("target edit\n");
-  expect(read(target("init.lua"))).toBe("target edit\n");
-
-  rmSync(join(repo, sourceDir, "init.lua"));
+  expect(result.output).toContain(`shared: ${join(repo, rawName)}\n`);
+  expect(result.output).toContain(`rm "${leftover}"\n`);
+  expect(read(leftover)).toBe("my text\n");
+  rmSync(leftover);
   expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
-  expect(read(target("init.lua"))).toBe("original\n");
 });
 
 // chezmoi before 2.68.0 deleted the whole source directory here.
@@ -149,16 +200,6 @@ test("a shared file can move to an ordinary source with attributes", () => {
   expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
   expect(read(target("other.lua"))).toBe("ordinary\n");
   if (!windows) expect(statSync(target("other.lua")).mode & 0o111).not.toBe(0);
-});
-
-test("a stray create_empty_ file stops chezmoi until it is deleted", () => {
-  const stray = join(repo, sourceDir, "create_empty_");
-  write(stray, "merged\n");
-  const result = chezmoi("apply");
-  expect(result.output).toContain("create_empty_");
-  expect(result.status).not.toBe(0);
-  rmSync(stray);
-  expect(chezmoi("apply")).toMatchObject({ status: 0 });
 });
 
 test("file names and bytes deploy unchanged", () => {
