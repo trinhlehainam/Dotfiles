@@ -77,22 +77,36 @@ def run(base, case, trial, minimal, output, nvim, filename=None):
     terminal = bytearray()
     inserted = False
     result = None
+    last_snapshot = None
     launch_to_insert = None
     launch_to_edit = None
+    poll_interval = 0.005
+    terminal_open = True
     deadline = time.monotonic() + 20
     try:
-        while time.monotonic() < deadline:
-            if select.select([master], [], [], 0.005)[0]:
+        while terminal_open and time.monotonic() < deadline:
+            if select.select([master], [], [], poll_interval)[0]:
                 try:
-                    terminal.extend(os.read(master, 65536))
+                    chunk = os.read(master, 65536)
                 except OSError:
-                    break
-            if not result_path.exists():
+                    chunk = b''
+                terminal.extend(chunk)
+                # The final write may race with PTY shutdown. Read it once more.
+                terminal_open = bool(chunk)
+            # The probe writes only at milestones. Redraws can wake this loop
+            # hundreds of times while the same plugin report is on disk.
+            try:
+                stat = result_path.stat()
+            except FileNotFoundError:
+                continue
+            snapshot = (stat.st_mtime_ns, stat.st_size)
+            if terminal_open and snapshot == last_snapshot:
                 continue
             try:
                 result = json.loads(result_path.read_text())
             except json.JSONDecodeError:
                 continue
+            last_snapshot = snapshot
             if 'ui_enter' in result['marks'] and not inserted:
                 os.write(master, b'iz')
                 inserted = True
@@ -100,6 +114,9 @@ def run(base, case, trial, minimal, output, nvim, filename=None):
                 launch_to_insert = (time.monotonic() - launch) * 1000
             if 'first_edit' in result['marks'] and launch_to_edit is None:
                 launch_to_edit = (time.monotonic() - launch) * 1000
+            if launch_to_insert is not None and launch_to_edit is not None:
+                # Further input timings come from Neovim, not the polling loop.
+                poll_interval = 0.1
             if 'runtime_done' in result['marks']:
                 break
         if (result is None or 'runtime_done' not in result['marks'] or result['error']
