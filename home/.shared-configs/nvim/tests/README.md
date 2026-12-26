@@ -2,6 +2,16 @@
 
 From `home/.shared-configs/nvim` in a full repository checkout, run `make test-ci` for the Neovim specs and both terminal integrations. It needs a POSIX shell, Neovim 0.12 or later, Git, GNU Make, Bash, tmux and network access to stage the pinned plugins in a temporary directory. CI targets Neovim 0.12.7 and 0.13.0. Your interactive Neovim uses its own `lazy-lock.json`. [Test plugin revisions](plugins.lock)
 
+For repeated runs, set `NVIM_TEST_PLUGIN_CACHE` to a dedicated local directory you trust.
+The first run saves a bare Git repository for each pinned commit. Later runs can work
+offline while all pins are cached. Every run still checks out fresh files in a temporary
+directory. An absent or unusable entry falls back to GitHub. Delete stale or broken
+entries to reclaim space or repopulate them. Leave the variable unset for a fresh fetch.
+
+```sh
+NVIM_TEST_PLUGIN_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/nvim-test-plugins" make test-ci
+```
+
 With existing plugin checkouts, run these targets from the Neovim directory.
 
 - `make test-nvim` runs the Neovim specs, including smart-splits, in a full checkout or a standalone copy of the Neovim subtree.
