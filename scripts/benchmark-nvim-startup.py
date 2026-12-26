@@ -93,22 +93,26 @@ def run(base, case, trial, minimal, output, nvim, filename=None):
                 terminal.extend(chunk)
                 # The final write may race with PTY shutdown. Read it once more.
                 terminal_open = bool(chunk)
-            # The probe writes only at milestones. Redraws can wake this loop
-            # hundreds of times while the same plugin report is on disk.
+            # Redraws can wake this loop hundreds of times per report. Compare
+            # bytes so equal-sized writes on coarse clocks still get decoded.
             try:
-                stat = result_path.stat()
+                snapshot = result_path.read_bytes()
             except FileNotFoundError:
                 continue
-            snapshot = (stat.st_mtime_ns, stat.st_size)
-            if terminal_open and snapshot == last_snapshot:
+            if snapshot == last_snapshot:
                 continue
             try:
-                result = json.loads(result_path.read_text())
-            except json.JSONDecodeError:
+                result = json.loads(snapshot)
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
             last_snapshot = snapshot
             if 'ui_enter' in result['marks'] and not inserted:
-                os.write(master, b'iz')
+                if not terminal_open:
+                    break
+                try:
+                    os.write(master, b'iz')
+                except OSError:
+                    break
                 inserted = True
             if 'insert_ready' in result['marks'] and launch_to_insert is None:
                 launch_to_insert = (time.monotonic() - launch) * 1000
@@ -119,17 +123,23 @@ def run(base, case, trial, minimal, output, nvim, filename=None):
                 poll_interval = 0.1
             if 'runtime_done' in result['marks']:
                 break
-        if (result is None or 'runtime_done' not in result['marks'] or result['error']
+        if (not inserted or result is None or 'runtime_done' not in result['marks'] or result['error']
                 or launch_to_insert is None or launch_to_edit is None):
             raise RuntimeError(f'{prefix}: startup failed; inspect JSON and terminal capture')
         deadline = time.monotonic() + 5
         while process.poll() is None and time.monotonic() < deadline:
             if select.select([master], [], [], 0.01)[0]:
                 try:
-                    terminal.extend(os.read(master, 65536))
+                    chunk = os.read(master, 65536)
                 except OSError:
                     break
-        process.wait(timeout=1)
+                if not chunk:
+                    break
+                terminal.extend(chunk)
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f'{prefix}: Neovim did not exit; inspect terminal capture') from error
         if process.returncode:
             raise RuntimeError(f'{prefix}: Neovim exited with {process.returncode}')
     finally:
