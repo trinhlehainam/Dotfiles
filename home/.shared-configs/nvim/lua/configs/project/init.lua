@@ -46,6 +46,7 @@ function M.setup()
 
   create_reload_command()
   local group = vim.api.nvim_create_augroup('project-settings', { clear = true })
+  project_json.setup(group)
   detector.setup(group)
   options.setup(group)
   setup_done = true

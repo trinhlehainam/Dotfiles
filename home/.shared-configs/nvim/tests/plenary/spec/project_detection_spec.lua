@@ -291,3 +291,133 @@ describe('project root discovery', function()
     assert.is_nil(empty_root)
   end)
 end)
+
+describe('project root changes during a session', function()
+  local base, file
+
+  local function find(path)
+    return project_json.find_root_for_path(path)
+  end
+
+  ---Another program adds a marker while Neovim gets no event.
+  local function add_marker(root, marker)
+    vim.fn.mkdir(h.join(root, marker), 'p')
+  end
+
+  before_each(function()
+    h.reset_to_scratch()
+    project_json.invalidate()
+    base = vim.fs.normalize(vim.uv.fs_realpath(h.new_base()))
+    file = h.join(base, 'src', 'demo.lua')
+    h.write_file(file, '')
+  end)
+
+  it('keeps a directory separate from its parent and its files', function()
+    add_marker(base, '.git')
+    local nested = h.join(base, 'nested')
+    add_marker(nested, '.vscode')
+
+    for _ = 1, 2 do
+      assert.equals(base, find(h.join(base, 'new.lua')))
+      assert.equals(nested, find(nested))
+      assert.equals(nested, find(h.join(nested, 'new.lua')))
+      assert.equals(base, find(base))
+    end
+  end)
+
+  for _, event in ipairs({
+    'FocusGained',
+    'VimResume',
+    'ShellCmdPost',
+    'ShellFilterPost',
+    'TermClose',
+  }) do
+    it('finds added, nested and removed markers after ' .. event, function()
+      local function changed()
+        vim.api.nvim_exec_autocmds(event, { group = 'project-settings' })
+      end
+      local src = h.join(base, 'src')
+      assert.is_nil(find(file))
+
+      add_marker(base, '.git')
+      changed()
+      assert.equals(base, find(file))
+
+      add_marker(src, '.jj')
+      changed()
+      assert.equals(src, find(file))
+      assert.equals(src, find(src))
+
+      vim.fn.delete(h.join(src, '.jj'), 'd')
+      changed()
+      assert.equals(base, find(file))
+
+      vim.fn.delete(h.join(base, '.git'), 'd')
+      changed()
+      assert.is_nil(find(file))
+    end)
+  end
+
+  it('finds a marker created by a shell command', function()
+    assert.is_nil(find(file))
+    vim.cmd('silent !mkdir ' .. vim.fn.shellescape(h.join(base, '.git'), true))
+    assert.equals(base, find(file))
+  end)
+
+  it('finds a marker after leaving a special buffer', function()
+    h.edit(file)
+    assert.is_nil(find(file))
+    vim.cmd.new()
+    vim.bo.buftype = 'nofile'
+    add_marker(base, '.git')
+    vim.cmd.wincmd('p')
+    assert.equals(base, find(file))
+  end)
+
+  it('finds a marker directory created by writing a settings file', function()
+    local buf = h.edit(file)
+    assert.is_nil(project_json.find_root(buf))
+    h.edit(h.join(base, '.nvim', 'tooling.json'))
+    vim.cmd('silent write ++p')
+    assert.equals(base, project_json.find_root(buf))
+  end)
+
+  it('finds a marker after project settings are reloaded', function()
+    assert.is_nil(find(file))
+    add_marker(base, '.git')
+    h.reload()
+    assert.equals(base, find(file))
+  end)
+
+  it('follows a buffer renamed into another project', function()
+    local from, to = h.join(base, 'from'), h.join(base, 'to')
+    add_marker(from, '.git')
+    add_marker(to, '.git')
+    local buf = h.edit(h.join(from, 'demo.lua'))
+    assert.equals(from, project_json.find_root(buf))
+    vim.cmd.file(vim.fn.fnameescape(h.join(to, 'demo.lua')))
+    assert.equals(to, project_json.find_root(buf))
+  end)
+
+  it('resolves relative paths and URL names from the current directory', function()
+    local previous = vim.fn.getcwd()
+    local results = {}
+    for _, name in ipairs({ 'one', 'two' }) do
+      local root = h.join(base, name)
+      add_marker(root, '.git')
+      vim.fn.chdir(root)
+      results[name] = { find('new.lua'), find('demo://host/new.lua') }
+    end
+    vim.fn.chdir(previous)
+    for name, roots in pairs(results) do
+      assert.same({ h.join(base, name), h.join(base, name) }, roots)
+    end
+  end)
+
+  it('keeps finding roots after many directories', function()
+    add_marker(base, '.git')
+    for index = 1, 1500 do
+      assert.equals(base, find(h.join(base, 'missing' .. index, 'new.lua')))
+    end
+  end)
+end)
