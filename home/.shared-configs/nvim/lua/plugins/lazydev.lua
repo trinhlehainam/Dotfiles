@@ -13,7 +13,8 @@ return {
   },
   opts = {
     -- lazydev loads `runtime` in every Lua workspace, which takes lua_ls seconds.
-    -- Give it a directory without Lua files and load the real runtime on demand.
+    -- It cannot be turned off, so give it a directory without Lua files and load the
+    -- real runtime on demand.
     runtime = vim.env.VIMRUNTIME .. '/doc',
     library = {
       { path = vim.env.VIMRUNTIME, words = { require('features.lua_runtime').word } },

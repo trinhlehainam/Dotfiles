@@ -102,8 +102,7 @@ end
 
 function M.setup()
   local checked = {} ---@type table<lazydev.Workspace, 'loaded'|'waiting'>
-  local runtime = vim.fs.normalize(vim.uv.fs_realpath(vim.env.VIMRUNTIME) or vim.env.VIMRUNTIME)
-    .. '/lua'
+  local runtime = (vim.uv.fs_realpath(vim.env.VIMRUNTIME) or vim.env.VIMRUNTIME) .. '/lua'
   local group = vim.api.nvim_create_augroup('dotfiles-lua-runtime', { clear = true })
 
   vim.api.nvim_create_autocmd('LspAttach', {
@@ -132,7 +131,7 @@ function M.setup()
         if
           workspace.client_id == event.data.client_id
           and checked[workspace] == 'waiting'
-          and vim.list_contains(workspace.library, runtime)
+          and workspace:has(runtime)
         then
           checked[workspace] = 'loaded'
           refresh_menu(event.data.client_id)
