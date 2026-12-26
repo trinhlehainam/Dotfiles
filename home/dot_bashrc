@@ -160,137 +160,6 @@ if command -v nvim &>/dev/null; then
 	opencode() { VISUAL='nvim --cmd let[g:dotfiles_minimal]=[v:true]' EDITOR='nvim --cmd let[g:dotfiles_minimal]=[v:true]' command opencode "$@"; }
 fi
 
-# Lazy completions: register a stub at startup, load the real completion on the first TAB.
-# Bash looks the command up again when a completion function returns 124.
-# INFO: https://www.gnu.org/software/bash/manual/html_node/Programmable-Completion.html
-# Older Bash, such as the 3.2 shipped with macOS, loads everything at startup instead.
-
-# Finish a stub called with the completion arguments "$@".
-__finish_lazy_completion() {
-	local cmd=${1##*/} spec
-	cmd=${cmd#\\}
-	spec=$(complete -p "$cmd" 2>/dev/null)
-	[[ $spec =~ ' -F '([^ ]+)' ' ]] || return 124
-	local func=${BASH_REMATCH[1]}
-	# Bash retries with the word as typed, such as \cmd or /path/to/cmd.
-	[[ $1 == "$cmd" ]] || eval "${spec% *} \"\$1\""
-	# Only Readline handles 124. Call the real function for wrappers such as fzf and `command`.
-	[[ ${FUNCNAME[2]-} ]] || return 124
-	[[ $func == __lazy_* ]] && return 1
-	while [[ $spec =~ ' -o '([a-z]+)(.*) ]]; do
-		spec=${BASH_REMATCH[2]}
-		compopt -o "${BASH_REMATCH[1]}" 2>/dev/null
-	done
-	"$func" "$@"
-}
-
-# Usage: __tool_completion COMMAND ARGS_THAT_PRINT_ITS_COMPLETION...
-__tool_completion() {
-	command -v "$1" &>/dev/null || return 0
-	if ((BASH_VERSINFO[0] >= 5)); then
-		printf -v "__tool_completion_$1" '%s' "$*"
-		complete -F __lazy_tool_completion "$1"
-	else
-		eval "$("$@")"
-	fi
-}
-# Evaluate completion code without aliases: some, such as grep=rg, are defined after startup
-# used to load these files and would otherwise be expanded into their functions.
-# Output is hidden, as in bash-completion's own loader, because it would land in the command line.
-__without_aliases() {
-	local restore
-	restore=$(shopt -p expand_aliases)
-	shopt -u expand_aliases
-	"$@" &>/dev/null
-	$restore
-}
-__lazy_tool_completion() {
-	local __cmd=${1##*/} IFS=$' \t\n'
-	__cmd=${__cmd#\\}
-	complete -r "$1" 2>/dev/null
-	complete -r "$__cmd" 2>/dev/null
-	local __generate="__tool_completion_$__cmd"
-	__without_aliases eval "$(command ${!__generate} 2>/dev/null)"
-	__finish_lazy_completion "$@"
-}
-
-# Print "FILE<newline>COMMANDS" for each file in directory $1 that is safe to load later: all its
-# registrations are plain `complete` lines, it has no declarations that could become local
-# when sourced from a function (`declare -F name` only queries), and no file loaded at startup
-# mentions its functions. Other files are loaded at startup.
-__find_lazy_brew_completions() {
-	local file files=()
-	for file in "$1"/*; do
-		[[ -f $file && -r $file ]] && files+=("$file")
-	done
-	((${#files[@]})) || return 0
-	LC_ALL=C command awk '
-		/complete[ \t]+-/ {
-			line = $0
-			sub(/^[ \t]*complete/, "", line)
-			while (sub(/^[ \t]+-[oF][ \t]+[A-Za-z0-9_.-]+/, "", line)) {}
-			if (line ~ /^([ \t]+[A-Za-z0-9_][A-Za-z0-9_.+-]*)+[ \t]*$/) names[FILENAME] = names[FILENAME] line
-			else eager[FILENAME]
-		}
-		/declare|typeset|readonly/ && /(^|[^A-Za-z0-9_-])(declare|typeset|readonly)[ \t]+([^- \t]|-[^Ff])/ { eager[FILENAME] }
-		/\(\)|function/ && /^[ \t]*(function[ \t]+[^ \t()]+|[^ \t()]+[ \t]*\(\))/ {
-			name = $1 == "function" ? $2 : $1
-			sub(/\(.*/, "", name)
-			owner[name] = FILENAME
-		}
-		END {
-			for (file in eager) queue[++count] = file
-			for (i = 1; i <= count; i++)
-				while ((getline line < queue[i]) > 0) {
-					n = split(line, word, /[^A-Za-z0-9_.:+-]+/)
-					for (w = 1; w <= n; w++)
-						if (word[w] in owner && !(owner[word[w]] in eager)) {
-							eager[owner[word[w]]]
-							queue[++count] = owner[word[w]]
-						}
-				}
-			for (file in names) if (!(file in eager)) print file "\n" names[file]
-		}' "${files[@]}" 2>/dev/null
-}
-__source_brew_completions() {
-	local __file
-	for __file in "${__brew_completion_files[@]}"; do
-		source "$__file"
-	done
-}
-# Load every deferred file at once, in the original order, because files may use each other's functions.
-__lazy_brew_completion() {
-	local __specs __spec __keep= __name __orig IFS=$' \t\n'
-	# bash-completion copies the stub when a command is typed as \cmd.
-	[[ $1 == \\* ]] && complete -r "$1" 2>/dev/null
-	mapfile -t __specs < <(complete -p)
-	__without_aliases __source_brew_completions
-	__brew_completion_files=()
-
-	# Completions registered since startup win over the files, as they did before.
-	for __spec in "${__specs[@]}"; do
-		[[ $__spec == *' -F __lazy_brew_completion '* ]] && continue
-		__name=${__spec##* }
-		__orig="_fzf_orig_completion_${__name//[^A-Za-z0-9_]/_}"
-		if [[ $__spec == *' -F _fzf_'* && ${!__orig-} == *'#__lazy_brew_completion' ]]; then
-			# fzf wrapped the stub. Wrap the real completion instead.
-			unset "$__orig"
-			__spec=${__spec#*' -F '}
-			__fzf_orig_completion < <(complete -p "$__name")
-			__fzf_defc "$__name" "${__spec%% *}" "-o default -o bashdefault"
-		else
-			__keep+=$__spec$'\n'
-		fi
-	done
-	eval "$__keep"
-
-	# Drop stubs whose file registered nothing, so that the default loader can handle them.
-	while IFS= read -r __spec; do
-		[[ $__spec == *' -F __lazy_brew_completion '* ]] && complete -r "${__spec##* }"
-	done < <(complete -p)
-	__finish_lazy_completion "$@"
-}
-
 # NOTE: Configure bash-completion before configuring another tools to avoid overwriting their completions
 # Homebrew Bash Shell completion
 # https://docs.brew.sh/Shell-Completion
@@ -299,28 +168,32 @@ if command -v brew &>/dev/null; then
 	if [[ -r "${HOMEBREW_PREFIX}/etc/profile.d/bash_completion.sh" ]]; then
 		source "${HOMEBREW_PREFIX}/etc/profile.d/bash_completion.sh"
 	else
-		__brew_completion_files=()
-		if ((BASH_VERSINFO[0] >= 5)); then
-			declare -A __brew_completion_names=()
-			while IFS= read -r COMPLETION && read -r __names; do
-				__brew_completion_names[$COMPLETION]=$__names
-			done < <(__find_lazy_brew_completions "${HOMEBREW_PREFIX}/etc/bash_completion.d")
+		# bash-completion loads files named after a command from this link on the first TAB.
+		__lazy_completions=
+		if [[ $BASH_COMPLETION_VERSINFO && "$HOME/.config/bash/bash-completion/completions" -ef "${HOMEBREW_PREFIX}/etc/bash_completion.d" ]]; then
+			__lazy_completions=1
+			case ":$XDG_DATA_DIRS:" in
+				*":$HOME/.config/bash:"*) ;;
+				*) XDG_DATA_DIRS="$HOME/.config/bash:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
+			esac
 		fi
 		for COMPLETION in "${HOMEBREW_PREFIX}/etc/bash_completion.d/"*; do
-			[[ -r "$COMPLETION" ]] || continue
-			if ((BASH_VERSINFO[0] >= 5)) && [[ ${__brew_completion_names[$COMPLETION]-} ]]; then
-				__brew_completion_files+=("$COMPLETION")
-				complete -F __lazy_brew_completion ${__brew_completion_names[$COMPLETION]}
-			else
+			__command=${COMPLETION##*/}
+			if [[ $__lazy_completions && ( -x "${HOMEBREW_PREFIX}/bin/$__command" || -x "${HOMEBREW_PREFIX}/sbin/$__command" ) ]]; then
+				# Remove a generic completion that would keep Homebrew's from loading.
+				complete -r "$__command" 2>/dev/null
+			elif [[ -r "$COMPLETION" ]]; then
 				source "$COMPLETION"
 			fi
 		done
-		unset __brew_completion_names __names
+		unset __lazy_completions __command
 	fi
 fi
 # Homebrew end
 
 # Tools
+# NOTE: bash-completion loads the completions of fnm, uv and uvx on the first TAB from
+# ~/.local/share/bash-completion/completions. Without it, load them here.
 
 # enable color support for grep
 export CLICOLOR=1
@@ -385,7 +258,7 @@ FNM_PATH="$HOME/.local/share/fnm"
 if [ -d "$FNM_PATH" ]; then
 	export PATH="$FNM_PATH:$PATH"
 	eval "$(fnm env)"
-	__tool_completion fnm completions --shell bash
+	[[ $BASH_COMPLETION_VERSINFO ]] || eval "$(fnm completions --shell bash)"
 fi
 
 # pnpm
@@ -429,10 +302,10 @@ if [ -d "$HOME/.local/bin" ]; then
 fi
 
 if command -v uv &>/dev/null; then
-	__tool_completion uv generate-shell-completion bash
+	[[ $BASH_COMPLETION_VERSINFO ]] || eval "$(uv generate-shell-completion bash)"
 fi
 if command -v uvx &>/dev/null; then
-	__tool_completion uvx --generate-shell-completion bash
+	[[ $BASH_COMPLETION_VERSINFO ]] || eval "$(uvx --generate-shell-completion bash)"
 fi
 # Python
 

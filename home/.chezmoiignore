@@ -13,6 +13,7 @@ Library/Application Support/nushell
 {{ end }}
 
 {{ if ne .chezmoi.os "linux" }}
+.config/bash
 .config/nushell
 {{ end }}
 
@@ -28,4 +29,5 @@ Documents/PowerShell
 .config/smug
 .bashrc
 .bash_aliases
+.local/share/bash-completion
 {{ end }}
