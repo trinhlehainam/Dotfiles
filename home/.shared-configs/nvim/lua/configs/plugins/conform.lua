@@ -1,6 +1,5 @@
 local common = require('utils.common')
 local conform = require('conform')
-local log = require('utils.log')
 local project = require('configs.project')
 local formatters_by_ft = vim.deepcopy(require('configs.lsp').formatters)
 
@@ -9,128 +8,87 @@ formatters_by_ft['*'] = function(bufnr)
   return common.merge_unique_strings(base_star_formatters, project.get_project_formatters(bufnr))
 end
 
--- These filetypes use formatters that start PHP, Node.js or .NET for every run. That often takes
--- longer than SAVE_LIMIT_MS, so they run after the write instead of blocking it.
+-- These formatters start PHP, Node.js or .NET for every run, which often takes longer than the 500 ms
+-- that a save may block. Run them after the write, at most eight at a time to limit memory in :wa.
 local slow_filetypes = { php = true, blade = true, cs = true }
-local SAVE_LIMIT_MS = 500
-local BACKGROUND_LIMIT_MS = 30000
-local EXIT_LIMIT_MS = 3000
--- :wa can save many files at once, and each formatter process may use 100 MB.
 local MAX_RUNNING = 8
-
----@class dotfiles.BackgroundFormat
----@field stat? uv.fs_stat.result File as written by the save
----@field timer uv.uv_timer_t
 
 ---@type table<integer, conform.FormatOpts>
 local queued = {}
----@type table<integer, dotfiles.BackgroundFormat>
+---@type table<integer, { file: string, tick: integer, applies?: boolean }>
 local running = {}
-local reported = {}
+local writing = false
 
 ---@param bufnr integer
----@return conform.FormatOpts?
-local function save_options(bufnr)
-  local tooling_format_on_save = project.get_tooling_format_on_save(bufnr)
-  if tooling_format_on_save == false then
-    return nil
-  end
-
-  local editor_format_on_save = project.get_editor_format_on_save(bufnr)
-  if tooling_format_on_save == nil and editor_format_on_save == false then
-    return nil
-  end
-
-  -- C/C++ formatting stays opt-in through an explicit formatter.
-  local disable_filetypes = { c = true, cpp = true }
-  return {
-    timeout_ms = SAVE_LIMIT_MS,
-    lsp_format = disable_filetypes[vim.bo[bufnr].filetype] and 'never' or 'fallback',
-  }
+---@return string
+local function file_version(bufnr)
+  local stat = vim.uv.fs_stat(vim.api.nvim_buf_get_name(bufnr))
+  return stat and table.concat({ stat.ino, stat.size, stat.mtime.sec, stat.mtime.nsec }, ':') or ''
 end
 
----Formatting after the save writes the buffer to its own file a second time. Keep formatting
----before the write when that second write would fail or differ from the one requested, or when too
----many formatters run already.
+---@param bufnr integer
+---@return boolean
+local function saves_own_file(bufnr)
+  return vim.fn.expand('<afile>:p') == vim.api.nvim_buf_get_name(bufnr)
+end
+
+---Formatting after the save writes the file again. Format before the write instead when that second
+---write would fail or differ from the requested one.
 ---@param bufnr integer
 ---@return boolean
 local function can_format_after_save(bufnr)
   local name = vim.api.nvim_buf_get_name(bufnr)
   return slow_filetypes[vim.bo[bufnr].filetype]
     and vim.tbl_count(running) < MAX_RUNNING
-    and vim.fn.expand('<afile>:p') == name
+    and saves_own_file(bufnr)
     and vim.v.cmdarg == ''
     and (vim.fn.filewritable(name) == 1 or not vim.uv.fs_stat(name))
     and #conform.list_formatters(bufnr) > 0
 end
 
----Conform drops a background result when changedtick has moved since the save. An empty edit moves
----it without adding an undo step or touching the text, cursor or marks.
+---Conform takes the partial output of a killed formatter for a result, but drops any result when
+---changedtick has moved. An empty edit moves it, joined to the previous undo step where possible.
 ---@param bufnr integer
 local function discard_result(bufnr)
   if vim.api.nvim_buf_is_loaded(bufnr) and not vim.bo[bufnr].modified then
-    vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, {})
-    vim.bo[bufnr].modified = false
-  end
-end
-
----@param bufnr integer
-local function stop_formatter(bufnr)
-  local pid = vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].conform_pid
-  if pid then
-    -- Conform takes a killed process for a successful one, so its partial output must be dropped.
-    discard_result(bufnr)
-    vim.uv.kill(pid, 'sigkill')
-  end
-end
-
----@param bufnr integer
----@return boolean
-local function has_syntax_error(bufnr)
-  local ok, parser = pcall(vim.treesitter.get_parser, bufnr)
-  return ok and parser ~= nil and parser:parse()[1]:root():has_error()
-end
-
----@param message string
-local function report_once(message)
-  if not reported[message] then
-    reported[message] = true
-    log.warn(message .. ' The file was saved unformatted. See :ConformInfo', 'format-on-save')
-  end
-end
-
----@param bufnr integer
----@param run dotfiles.BackgroundFormat
----@param err? string
-local function finish_background_format(bufnr, run, err)
-  run.timer:close()
-  if running[bufnr] == run then
-    running[bufnr] = nil
-  end
-
-  local failed = err and err:match("^Formatter '(.-)' error")
-  if not failed or not vim.api.nvim_buf_is_loaded(bufnr) then
-    return
-  end
-  if vim.bo[bufnr].modified then
-    -- Conform applies the output of the other formatters but only writes it when all succeed.
     vim.api.nvim_buf_call(bufnr, function()
-      vim.b[bufnr].conform_applying_formatting = true
-      vim.cmd.update()
-      vim.b[bufnr].conform_applying_formatting = false
+      pcall(vim.cmd.undojoin)
+      vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, {})
     end)
-  end
-  if not has_syntax_error(bufnr) then
-    report_once(("Formatter '%s' failed."):format(failed))
+    vim.bo[bufnr].modified = false
   end
 end
 
 conform.setup({
   notify_on_error = false,
   format_on_save = function(bufnr)
-    local options = save_options(bufnr)
     queued[bufnr] = nil
-    if options and can_format_after_save(bufnr) then
+    if writing then
+      return nil
+    end
+    if running[bufnr] then
+      -- Conform kills the running formatter when this save starts another one.
+      discard_result(bufnr)
+      running[bufnr] = nil
+    end
+
+    local tooling_format_on_save = project.get_tooling_format_on_save(bufnr)
+    if tooling_format_on_save == false then
+      return nil
+    end
+
+    local editor_format_on_save = project.get_editor_format_on_save(bufnr)
+    if tooling_format_on_save == nil and editor_format_on_save == false then
+      return nil
+    end
+
+    -- C/C++ formatting stays opt-in through an explicit formatter.
+    local disable_filetypes = { c = true, cpp = true }
+    local options = {
+      timeout_ms = 500,
+      lsp_format = disable_filetypes[vim.bo[bufnr].filetype] and 'never' or 'fallback',
+    }
+    if can_format_after_save(bufnr) then
       queued[bufnr] = options
       return nil
     end
@@ -139,39 +97,39 @@ conform.setup({
   format_after_save = function(bufnr)
     local options = queued[bufnr]
     queued[bufnr] = nil
-    if not options then
+    -- When a save loads Conform, lazy.nvim replays BufWritePre without the target of `:w other`.
+    if not options or not saves_own_file(bufnr) then
       return nil
     end
 
-    if running[bufnr] then
-      -- Conform kills the previous formatter of this buffer. See stop_formatter.
-      discard_result(bufnr)
-    end
-    local run = {
-      stat = vim.uv.fs_stat(vim.api.nvim_buf_get_name(bufnr)),
-      timer = assert(vim.uv.new_timer()),
-    }
+    local run = { file = file_version(bufnr), tick = vim.api.nvim_buf_get_changedtick(bufnr) }
     running[bufnr] = run
-    run.timer:start(
-      BACKGROUND_LIMIT_MS,
-      0,
-      vim.schedule_wrap(function()
+    -- Conform waits this long on exit and has no limit while Neovim is open.
+    options.timeout_ms = 3000
+    return options,
+      function(err)
         if running[bufnr] == run then
-          stop_formatter(bufnr)
-          report_once('A formatter timed out.')
+          running[bufnr] = nil
         end
-      end)
-    )
-    -- Conform ignores this limit while Neovim is open and waits this long when it exits.
-    options.timeout_ms = EXIT_LIMIT_MS
-    return options, function(err)
-      finish_background_format(bufnr, run, err)
-    end
+        if not err or not run.applies then
+          return
+        end
+        if vim.bo[bufnr].modified then
+          -- Another formatter of the list succeeded. Conform applied its output without writing it.
+          writing = true
+          pcall(vim.api.nvim_buf_call, bufnr, vim.cmd.update)
+          writing = false
+        end
+        vim.notify_once(
+          ('A %s formatter failed after saving. See :ConformInfo'):format(vim.bo[bufnr].filetype),
+          vim.log.levels.WARN
+        )
+      end
   end,
   formatters_by_ft = formatters_by_ft,
 })
 
-local group = vim.api.nvim_create_augroup('dotfiles-background-format', { clear = true })
+local group = vim.api.nvim_create_augroup('dotfiles-format-after-save', { clear = true })
 
 vim.api.nvim_create_autocmd('User', {
   group = group,
@@ -179,31 +137,33 @@ vim.api.nvim_create_autocmd('User', {
   desc = 'Keep a file that another program changed or deleted during formatting',
   callback = function()
     for bufnr, run in pairs(running) do
-      if vim.api.nvim_buf_is_valid(bufnr) then
-        local stat = vim.uv.fs_stat(vim.api.nvim_buf_get_name(bufnr))
-        if
-          not (stat and run.stat)
-          or stat.ino ~= run.stat.ino
-          or stat.size ~= run.stat.size
-          or not vim.deep_equal(stat.mtime, run.stat.mtime)
-        then
+      if vim.api.nvim_buf_is_loaded(bufnr) then
+        if file_version(bufnr) ~= run.file then
           discard_result(bufnr)
         end
+        run.applies = vim.api.nvim_buf_get_changedtick(bufnr) == run.tick
+      else
+        run.applies = false
       end
     end
   end,
 })
 
--- Runs after Conform's own exit handler, which has already waited EXIT_LIMIT_MS.
+-- Conform's own handler has already waited for the formatters. Stop those that are left, including
+-- the next one of a list, so that Conform deletes its temporary files.
 vim.api.nvim_create_autocmd('VimLeavePre', {
   group = group,
   desc = 'Stop formatters that outlived the exit limit',
   callback = function()
-    for bufnr in pairs(running) do
-      stop_formatter(bufnr)
-    end
-    -- Let Conform delete its temporary files.
-    vim.wait(200, function()
+    vim.wait(500, function()
+      for bufnr in pairs(running) do
+        local pid = vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].conform_pid
+        local process = pid and vim.api.nvim_get_proc(pid)
+        if process and process.ppid == vim.uv.os_getpid() then
+          discard_result(bufnr)
+          vim.uv.kill(pid, 'sigkill')
+        end
+      end
       return next(running) == nil
     end, 10)
   end,
