@@ -7,6 +7,10 @@
 ---   windows and slow down startup when used repeatedly.
 ---
 ---Implementation notes:
+--- - On Windows, `PATH` is searched in Lua first because each `where.exe` process
+---   costs hundreds of milliseconds. The search can only prove that a file exists:
+---   WezTerm's `os.getenv('PATH')` comes from the registry and may differ from the
+---   process `PATH`, so `where.exe` still decides everything else.
 --- - Uses `wezterm.run_child_process` so checks are silent/non-interactive.
 --- - `wezterm.run_child_process` is not safe to call during module load (`require`).
 ---   Only call `M.exists()`/`M.first()` from `apply_to_config`, event handlers,
@@ -26,9 +30,41 @@ local platform = require('utils.platform')
 ---@type table<string, boolean>
 local cache = {}
 
+local ENOENT = 2
+
+---Search the Windows `PATH` directories on the system drive.
+---@param executable string
+---@return boolean found
+---@return boolean unreadable a match exists but cannot be opened, such as an app execution alias
+local function find_on_windows_path(executable)
+  local ok, path = pcall(os.getenv, 'PATH')
+  -- Quotes can hide a `;`, and `where.exe` accepts patterns.
+  if not ok or not path or path:find('"', 1, true) or executable:find('[^%w._-]') then
+    return false, false
+  end
+
+  local drive = (os.getenv('SystemDrive') or 'C:'):lower()
+  local unreadable = false
+  for dir in path:gmatch('[^;]+') do
+    -- Leave other drives and network paths to `where.exe`: an unreachable server
+    -- blocks for seconds, and probing it here as well would double the wait.
+    if dir:sub(1, 2):lower() == drive and dir:find('^[\\/]', 3) then
+      local file, _, code = io.open(dir .. '\\' .. executable, 'rb')
+      if file then
+        file:close()
+        return true, false
+      end
+      unreadable = unreadable or code ~= ENOENT
+    end
+  end
+
+  return false, unreadable
+end
+
 ---Checks whether `executable` can be resolved from `PATH`.
 ---
----On Windows, uses `where.exe /Q`.
+---On Windows, searches `PATH` in Lua, then asks `where.exe /Q`. A negative answer
+---is kept across reloads unless the search finds the executable later.
 ---On non-Windows, uses `sh -c "command -v ..."`.
 ---
 ---Result is cached for the lifetime of the config Lua state.
@@ -40,7 +76,16 @@ function M.exists(executable)
   end
 
   local args = {}
+  local missing_key = nil
   if platform.is_win then
+    local found, unreadable = find_on_windows_path(executable)
+    if not found and not unreadable then
+      missing_key = 'missing_executable_' .. executable
+    end
+    if found or (missing_key and wezterm.GLOBAL[missing_key]) then
+      cache[executable] = found
+      return found
+    end
     args = { 'where.exe', '/Q', executable }
   else
     args = { 'sh', '-c', string.format('command -v %q >/dev/null 2>&1', executable) }
@@ -53,6 +98,9 @@ function M.exists(executable)
 
   local exists = success == true
   cache[executable] = exists
+  if missing_key and not exists then
+    wezterm.GLOBAL[missing_key] = true
+  end
   return exists
 end
 
