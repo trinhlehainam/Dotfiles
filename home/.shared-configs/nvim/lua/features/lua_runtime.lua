@@ -11,7 +11,7 @@ local function mentions(root, word)
   local uv = vim.uv
   -- Neovim waits for this thread when it exits, so stop after a second.
   local deadline = uv.hrtime() + 1e9
-  local dirs = { root }
+  local dirs, linked = { root }, {}
   for _, path in ipairs(dirs) do
     -- Read in batches: fs_scandir() cannot be stopped inside a huge directory.
     local dir = uv.fs_opendir(path, nil, 256)
@@ -19,15 +19,23 @@ local function mentions(root, word)
     while entries do
       for _, entry in ipairs(entries) do
         local name, found = path .. '/' .. entry.name, false
-        if entry.type == 'directory' then
-          if entry.name ~= '.git' and entry.name ~= 'node_modules' then
-            dirs[#dirs + 1] = name
-          end
-        elseif entry.type == 'file' and name:sub(-4) == '.lua' then
+        local link = entry.type == 'link'
+        if (entry.type == 'file' or link) and name:sub(-4) == '.lua' then
           local file = io.open(name, 'rb')
           if file then
             found = (file:read(262144) or ''):find(word) ~= nil
             file:close()
+          end
+        elseif
+          (entry.type == 'directory' or link)
+          and entry.name ~= '.git'
+          and entry.name ~= 'node_modules'
+        then
+          -- Search each link target once, so that loops end.
+          local target = link and uv.fs_realpath(name)
+          if not link or target and not linked[target] then
+            dirs[#dirs + 1] = target or name
+            linked[target or name] = true
           end
         end
         if found or uv.hrtime() > deadline then

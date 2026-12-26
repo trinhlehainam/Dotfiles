@@ -132,12 +132,41 @@ describe('Lua workspace libraries', function()
     end
   end)
 
+  it('follows a linked config file', function()
+    local root = h.mktemp_root(base, 'linked-file')
+    local source = h.join(base, 'dotfiles', 'init.lua')
+    h.write_file(source, 'vim.o.number = true\n')
+    if not vim.uv.fs_symlink(source, h.join(root, 'init.lua')) then
+      return pending('File links need extra rights on Windows')
+    end
+    assert.is_true(loads(open(root, { 'return {}' }), runtime))
+  end)
+
+  local function link_directory(target, path)
+    local options = { dir = true, junction = vim.fn.has('win32') == 1 }
+    assert(vim.uv.fs_symlink(target, path, options))
+  end
+
+  it('follows linked directories that lead back to themselves', function()
+    local root = h.mktemp_root(base, 'linked-directory')
+    local source = h.join(base, 'dotfiles', 'lua')
+    h.write_file(h.join(source, 'plugins', 'editor.lua'), 'vim.o.number = true\n')
+    link_directory(source, h.join(source, 'again'))
+    link_directory(source, h.join(source, 'plugins', 'up'))
+    link_directory(source, h.join(root, 'lua'))
+    assert.is_true(loads(open(root, { 'return {}' }), runtime))
+  end)
+
   it('does not count other words or vendored files as use of the runtime', function()
     local root = h.mktemp_root(base, 'unrelated')
     h.write_file(h.join(root, 'editor.lua'), 'return "nvim.exe"\n')
     h.write_file(h.join(root, 'notes.md'), 'vim.o.number\n')
     h.write_file(h.join(root, 'node_modules', 'pkg', 'init.lua'), 'vim.o.number = true\n')
+    -- Following these links without end would use up the search's one second.
+    link_directory(root, h.join(root, 'loop'))
+    link_directory(root, h.join(root, 'second'))
     local found
+    local started = vim.uv.hrtime()
     local new_work = vim.uv.new_work
     vim.uv.new_work = function(work, done)
       return new_work(work, function(result)
@@ -152,6 +181,7 @@ describe('Lua workspace libraries', function()
       return found ~= nil
     end))
     assert.is_false(found)
+    assert.is_true(vim.uv.hrtime() - started < 9e8, 'The search did not end by itself')
     assert.is_false(has_library(client, runtime))
   end)
 
