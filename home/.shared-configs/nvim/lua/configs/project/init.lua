@@ -46,7 +46,12 @@ function M.setup()
 
   create_reload_command()
   local group = vim.api.nvim_create_augroup('project-settings', { clear = true })
-  project_json.setup(group)
+  -- Settings applied to a buffer outlast the root cache, so look roots up afresh
+  -- for every read and write, including reloads after external edits.
+  vim.api.nvim_create_autocmd({ 'BufReadPre', 'BufWritePre' }, {
+    group = group,
+    callback = project_json.forget_roots,
+  })
   detector.setup(group)
   options.setup(group)
   setup_done = true
