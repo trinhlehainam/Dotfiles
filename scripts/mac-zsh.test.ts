@@ -234,3 +234,50 @@ test.skipIf(!zsh)("alert passes prior status and quoted history text as notifica
     expect(result.stdout.toString()).toContain("display notification (item 1 of argv)");
   } finally { f.close(); }
 });
+
+test.skipIf(!zsh)("fnm, uv and uvx completions are generated once, on first use", () => {
+  const f = fixture();
+  try {
+    const log = join(f.root, "completion calls");
+    for (const [name, args] of [["fnm", "completions --shell zsh"], ["uv", "generate-shell-completion zsh"], ["uvx", "--generate-shell-completion zsh"]]) {
+      f.command(name!, `test "$*" = "${args}" || exit 0
+        echo ${name} >> "$ZSH_TEST_LOG"
+        test -z "$ZSH_TEST_BROKEN" || exit 1
+        echo '_${name}() { print -r -- "${name}:$*"; }; compdef _${name} ${name}'`);
+    }
+    const overrides = { ZSH_TEST_LOG: log };
+    writeFileSync(log, "");
+    f.run('[[ $_comps[fnm] == _fnm && $_comps[uv] == _uv && $_comps[uvx] == _uvx ]] || exit 1', false, overrides);
+    expect(readFileSync(log, "utf8")).toBe("");
+    const used = f.run('for tool in fnm uv uvx; do _$tool "a b"; _$tool again; done', false, overrides);
+    expect(used.output).toContain("fnm:a b\nfnm:again\nuv:a b\nuv:again\nuvx:a b\nuvx:again\n");
+    expect(readFileSync(log, "utf8")).toBe("fnm\nuv\nuvx\n");
+    // A failing generator must neither recurse nor disable a later attempt.
+    const broken = f.run('_uv && exit 1; unset ZSH_TEST_BROKEN; _uv retry', false, { ...overrides, ZSH_TEST_BROKEN: "1" });
+    expect(broken.code).toBe(0);
+    expect(broken.output).toContain("uv:retry\n");
+  } finally { f.close(); }
+});
+
+test.skipIf(!zsh)("Brew prefix is queried only when shellenv leaves it missing or stale", () => {
+  const f = fixture();
+  try {
+    const log = join(f.root, "brew calls");
+    f.command("brew", `echo "$1" >> "$ZSH_TEST_LOG"
+      case "$1" in
+        --prefix) printf '%s\\n' "$ZSH_TEST_BREW_PREFIX" ;;
+        shellenv) test -n "$ZSH_TEST_EMPTY" || printf 'export HOMEBREW_PREFIX="%s";\\n' "$ZSH_TEST_BREW_PREFIX" ;;
+      esac`);
+    const cases: [Record<string, string>, string][] = [
+      [{}, "shellenv\n"],
+      [{ ZSH_TEST_EMPTY: "1" }, "shellenv\n--prefix\n"],
+      [{ ZSH_TEST_EMPTY: "1", HOMEBREW_PREFIX: "/stale" }, "shellenv\n--prefix\n"],
+    ];
+    for (const [overrides, calls] of cases) {
+      writeFileSync(log, "");
+      const result = f.run('[[ $HOMEBREW_PREFIX == $ZSH_TEST_BREW_PREFIX ]]', true, { ...overrides, ZSH_TEST_LOG: log });
+      expect(result.code).toBe(0);
+      expect(readFileSync(log, "utf8")).toBe(calls);
+    }
+  } finally { f.close(); }
+});
