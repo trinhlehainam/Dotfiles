@@ -282,8 +282,8 @@ describe('LSP server setup', function()
       },
     })
     require('configs.plugins.nvim-lspconfig')
-    -- The deployed config enables this integration. On every LspAttach it merges
-    -- its library into client.config.settings and pushes that table to the server.
+    -- On every LspAttach this optional codesettings integration merges its library
+    -- into client.config.settings and pushes that table to the server.
     require('codesettings.integrations.luals').setup()
     scratch = vim.api.nvim_create_buf(false, true)
 

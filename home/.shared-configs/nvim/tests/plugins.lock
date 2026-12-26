@@ -1,5 +1,6 @@
 nvim-lua/plenary.nvim 74b06c6c75e4eeb3108ec01852001636d85a932b
 folke/lazy.nvim 306a05526ada86a7b30af95c5cc81ffba93fef97
+folke/lazydev.nvim 0583847fc59842925555f133113fe920dbce07c8
 GustavEikaas/easy-dotnet.nvim b44a8672706c14298876330bc405271220af6aa0
 saghen/blink.cmp 78336bc89ee5365633bcf754d93df01678b5c08f
 rmagatti/auto-session 02a5588f677970a9bc784115c62bef9e5855499b
