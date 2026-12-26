@@ -435,6 +435,14 @@ describe("reconcileTool (nvim)", () => {
     expect(await exists(path.join(workspace.sourceStateRoot, "AppData/Local/nvim"))).toBe(false);
   });
 
+  test("removes empty directories that an interrupted migration left behind", async () => {
+    const workspace = await createWorkspace();
+    const root = path.join(workspace.sourceStateRoot, "dot_config/nvim");
+    await fs.mkdir(path.join(root, "lua/core"), { recursive: true });
+    await run(workspace);
+    expect(await exists(root)).toBe(false);
+  });
+
   test("recovers from an unreadable list", async () => {
     const workspace = await createWorkspace();
     await writeFile(raw(workspace, "init.lua"), "x\n");

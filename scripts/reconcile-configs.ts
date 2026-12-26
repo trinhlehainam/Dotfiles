@@ -251,18 +251,21 @@ function readPreviousTargets(externalsPath: string): string[] {
   }
 }
 
-type LegacyWrapper = { kind: string; rawPath: string; root: string; wrapperPath: string };
+type LegacyWrapper = { kind: string; rawPath: string; wrapperPath: string };
+
+function legacyRootFor(sourceStateRoot: string, targetPrefix: string): string {
+  return path.join(sourceStateRoot, targetPrefix.replace(/^\./, "dot_"));
+}
 
 /** Finds the include templates that earlier commits generated for every platform. */
 function findLegacyWrappers(tool: ToolConfig, sourceStateRoot: string): LegacyWrapper[] {
   return Object.entries(tool.targets).flatMap(([kind, { targetPrefix }]) => {
-    const root = path.join(sourceStateRoot, targetPrefix.replace(/^\./, "dot_"));
+    const root = legacyRootFor(sourceStateRoot, targetPrefix);
 
     return listFiles(root)
       .map((name) => ({
         kind,
         rawPath: name.replace(/\.tmpl$/, ""),
-        root,
         wrapperPath: path.join(root, name),
       }))
       .filter(({ rawPath, wrapperPath }) => {
@@ -275,7 +278,7 @@ function findLegacyWrappers(tool: ToolConfig, sourceStateRoot: string): LegacyWr
   });
 }
 
-function removeLegacyWrapper({ root, wrapperPath }: LegacyWrapper): void {
+function removeLegacyWrapper({ wrapperPath }: LegacyWrapper): void {
   try {
     rmSync(wrapperPath, { force: true });
   } catch (error) {
@@ -284,11 +287,17 @@ function removeLegacyWrapper({ root, wrapperPath }: LegacyWrapper): void {
       throw error;
     }
   }
+}
 
+/** Runs every time, so that directories left by an interrupted run also go away. */
+function pruneEmptyDirectories(dir: string): void {
   try {
-    for (let dir = path.dirname(wrapperPath); dir.startsWith(root); dir = path.dirname(dir)) {
-      rmdirSync(dir);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        pruneEmptyDirectories(path.join(dir, entry.name));
+      }
     }
+    rmdirSync(dir);
   } catch {
     // The directory still has files, or another run already removed it.
   }
@@ -410,6 +419,11 @@ export async function reconcileAllTools(
   writeFileIfChanged(removeManifestPath, removeEntries.map((entry) => `${entry}\n`).join(""));
   writeFileIfChanged(externalsPath, `${JSON.stringify(externals, null, 1)}\n`);
   legacyWrappers.flat().forEach(removeLegacyWrapper);
+  for (const { targets: platforms } of toolList) {
+    for (const { targetPrefix } of Object.values(platforms)) {
+      pruneEmptyDirectories(legacyRootFor(sourceStateRoot, targetPrefix));
+    }
+  }
 
   return { tools: summaries };
 }
