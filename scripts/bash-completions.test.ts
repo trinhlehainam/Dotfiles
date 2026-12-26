@@ -127,6 +127,32 @@ lazyTest("files that cannot be deferred safely load at startup", () => {
   } finally { f.close(); }
 });
 
+lazyTest("indented and readonly declarations load at startup, function queries do not", () => {
+  const f = fixture();
+  try {
+    f.completion("indented", `if true; then\n\tdeclare -A map=([key]=indented-first)\nfi\n_indented() { COMPREPLY=("\${map[key]}"); }\ncomplete -F _indented indented`);
+    f.completion("constant", `readonly constant_word=constant-first\n_constant() { COMPREPLY=("$constant_word"); }\ncomplete -F _constant constant`);
+    f.completion("query", `_query() { if declare -F _query >/dev/null; then COMPREPLY=(query-first); fi; }\ncomplete -F _query query`);
+    f.run(["-ic", ":"]);
+    expect(f.loads()).toEqual(["constant", "indented"]);
+    expect(f.tab(["indented i", "constant c", "query q"]))
+      .toEqual(["indented indented-first ", "constant constant-first ", "query query-first "]);
+  } finally { f.close(); }
+});
+
+lazyTest("files whose functions a startup file uses also load at startup", () => {
+  const f = fixture();
+  try {
+    f.completion("deep", words("deep", "deep-first"));
+    f.completion("helper", `function _helper { _deep "$@"; }\ncomplete -F _helper helper`);
+    f.completion("table", `declare -A table=()\n_table() { _helper "$@"; }\ncomplete -F _table table`);
+    f.completion("unrelated", words("unrelated", "never"));
+    f.run(["-ic", ":"]);
+    expect(f.loads()).toEqual(["deep", "helper", "table"]);
+    expect(f.tab(["table deep"])).toEqual(["table deep-first "]);
+  } finally { f.close(); }
+});
+
 lazyTest("later aliases and completions are not affected by deferred files", () => {
   const f = fixture();
   try {
