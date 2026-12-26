@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -36,7 +36,8 @@ function chezmoi(...args: string[]): { output: string; status: number | null } {
 }
 
 beforeEach(() => {
-  temp = mkdtempSync(join(tmpdir(), "reconcile-chezmoi-"));
+  // Windows may report the temporary directory by its short name, such as RUNNER~1.
+  temp = realpathSync.native(mkdtempSync(join(tmpdir(), "reconcile-chezmoi-")));
   // Spaces and non-ASCII characters must survive in the generated URLs.
   repo = join(temp, "répo #1 100%");
   mkdirSync(join(temp, "ho me"));

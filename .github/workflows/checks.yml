@@ -30,6 +30,7 @@ jobs:
 
   # chezmoi does not document the file URL form that the hook needs on Windows.
   windows:
+    name: windows (chezmoi ${{ matrix.chezmoi }})
     runs-on: windows-latest
     strategy:
       fail-fast: false
