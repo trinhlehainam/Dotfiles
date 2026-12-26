@@ -113,7 +113,7 @@ describe('Lua workspace libraries', function()
 
   it('loads the runtime for a config whose first open file does not use it', function()
     local root = h.mktemp_root(base, 'config')
-    vim.fn.mkdir(h.join(root, 'lua'))
+    h.write_file(h.join(root, 'lua', 'options.lua'), 'vim.o.number = true\n')
     local client = open(root, { "return { 'folke/snacks.nvim' }" })
     assert.is_true(loads(client, runtime))
     assert.is_false(has_library(client, annotations))
@@ -155,86 +155,163 @@ describe('Lua workspace libraries', function()
     assert.is_false(has_library(client, runtime))
   end)
 
+  describe('when lazydev internals change', function()
+    local Workspace = require('lazydev.workspace')
+    local original = { for_buf = Workspace.for_buf, add = Workspace.add }
+
+    after_each(function()
+      Workspace.for_buf, Workspace.add = original.for_buf, original.add
+      -- Undo the fallback, which loads the runtime in every workspace.
+      Workspace.global().library = {}
+      plugin.config(plugin, plugin.opts)
+      vim.wait(50)
+    end)
+
+    it('loads the runtime everywhere if the workspace lookup is gone', function()
+      Workspace.for_buf = nil
+      assert.is_true(loads(open(h.mktemp_root(base, 'no-lookup'), { 'return {}' }), runtime))
+    end)
+
+    it('loads the runtime everywhere if a library cannot be added', function()
+      Workspace.add = function(self, path)
+        assert(self.root == Workspace.GLOBAL or path == self.root, 'changed')
+        return original.add(self, path)
+      end
+      local root = h.mktemp_root(base, 'no-add')
+      h.write_file(h.join(root, 'init.lua'), 'vim.o.number = true\n')
+      assert.is_true(loads(open(root, { 'return {}' }), runtime))
+    end)
+  end)
+
+  -- Real blink.cmp needs Insert mode and a UI, so it runs in an embedded Neovim.
   describe('completion menu while the runtime loads', function()
-    local original, shown, client, buf
+    local channel
+
+    local function child(code, ...)
+      return vim.rpcrequest(channel, 'nvim_exec_lua', code, { ... })
+    end
+
+    local function menu_opens(timeout)
+      return vim.wait(timeout or 2000, function()
+        return child("return require('blink.cmp').is_visible() == true")
+      end, 20)
+    end
 
     before_each(function()
-      original = { blink = package.loaded['blink.cmp'], mode = vim.fn.mode }
-      shown = {}
-      package.loaded['blink.cmp'] = {
-        show = function(opts)
-          shown[#shown + 1] = opts
-        end,
-      }
-      -- Headless specs cannot stay in Insert mode while they wait.
-      vim.fn.mode = function()
-        return 'i'
+      channel = vim.fn.jobstart(
+        { vim.v.progpath, '--embed', '--headless', '-u', 'NONE', '-i', 'NONE', '-n' },
+        { rpc = true }
+      )
+      vim.rpcrequest(channel, 'nvim_ui_attach', 80, 24, {})
+      vim.rpcrequest(channel, 'nvim_set_option_value', 'runtimepath', vim.o.runtimepath, {})
+      child(
+        [[
+          local blink_dir, root = ...
+          vim.opt.runtimepath:append(blink_dir)
+          require('blink.cmp').setup({
+            fuzzy = { implementation = 'lua' },
+            sources = { default = { 'lsp' } },
+          })
+          local plugin = require('plugins.lazydev')
+          plugin.config(plugin, plugin.opts)
+
+          -- Like lua_ls, answer with the word itself until the types have loaded.
+          _G.types_loaded, _G.requests = false, 0
+          local function complete()
+            _G.requests = _G.requests + 1
+            return {
+              isIncomplete = false,
+              items = { { label = _G.types_loaded and 'api' or 'vim' } },
+            }
+          end
+          vim.api.nvim_buf_set_name(0, root .. '/main.lua')
+          vim.bo.filetype = 'lua'
+          _G.client_id = vim.lsp.start({
+            name = 'lua_ls',
+            root_dir = root,
+            cmd = function()
+              return {
+                request = function(method, _, callback)
+                  vim.schedule(function()
+                    callback(nil, method == 'initialize' and {
+                      capabilities = { completionProvider = { triggerCharacters = { '.' } } },
+                    } or method == 'textDocument/completion' and complete() or nil)
+                  end)
+                  return true, 1
+                end,
+                notify = function() return true end,
+                is_closing = function() return false end,
+                terminate = function() end,
+              }
+            end,
+          })
+          function _G.finish_work()
+            vim.api.nvim_exec_autocmds('LspProgress', {
+              pattern = 'end',
+              data = { client_id = _G.client_id, params = { token = 1, value = { kind = 'end' } } },
+            })
+          end
+        ]],
+        vim.env.BLINK_CMP_DIR or (vim.fn.stdpath('data') .. '/lazy/blink.cmp'),
+        h.mktemp_root(base, 'menu')
+      )
+      assert.is_true(vim.wait(2000, function()
+        return child('return #vim.lsp.get_clients({ bufnr = 0 }) == 1')
+      end, 20))
+      for _, key in ipairs({ 'i', 'v', 'i', 'm', '.', 'a' }) do
+        vim.rpcrequest(channel, 'nvim_input', key)
+        vim.wait(30)
       end
-      client, buf = open(h.mktemp_root(base, 'menu'), { 'return {}', '' })
-      vim.api.nvim_set_current_buf(buf)
+      assert.is_true(vim.wait(2000, function()
+        return child('return _G.requests > 0')
+      end, 20))
+      assert.is_false(menu_opens(100))
+      child('_G.types_loaded = true')
     end)
 
     after_each(function()
-      package.loaded['blink.cmp'], vim.fn.mode = original.blink, original.mode
-      pcall(vim.api.nvim_del_augroup_by_name, 'dotfiles-lua-runtime-menu')
+      vim.fn.jobstop(channel)
     end)
 
-    local function type_line(text)
-      vim.api.nvim_buf_set_lines(buf, 1, 2, false, { text })
-      vim.api.nvim_win_set_cursor(0, { 2, #text })
-      vim.o.virtualedit = 'onemore'
-      vim.api.nvim_win_set_cursor(0, { 2, #text })
-      vim.o.virtualedit = ''
-    end
-
-    local function progress(kind)
-      vim.api.nvim_exec_autocmds('LspProgress', {
-        pattern = kind,
-        data = { client_id = client.id, params = { token = 1, value = { kind = kind } } },
-      })
-    end
-
-    local function load_runtime()
-      type_line('vim.a')
-      assert.is_true(loads(client, runtime))
-      progress('begin')
-    end
-
-    it('asks again when the server finishes', function()
-      load_runtime()
-      assert.same({}, shown)
-      progress('end')
-      assert.same({ { providers = { 'lsp' } } }, shown)
+    it('opens once the types have loaded and stays closed after the user closes it', function()
+      child('_G.finish_work()')
+      assert.is_true(menu_opens())
+      vim.rpcrequest(channel, 'nvim_input', '<C-e>')
+      assert.is_true(vim.wait(2000, function()
+        return child("return not require('blink.cmp').is_visible()")
+      end, 20))
+      child('_G.finish_work()')
+      assert.is_false(menu_opens(200))
     end)
 
-    it('leaves a menu alone that opened in the meantime', function()
-      load_runtime()
-      vim.api.nvim_exec_autocmds('User', { pattern = 'BlinkCmpMenuOpen' })
-      progress('end')
-      assert.same({}, shown)
+    it('stays closed when the cursor has left the word or Insert mode has ended', function()
+      vim.rpcrequest(channel, 'nvim_input', ' ')
+      vim.wait(50)
+      child('_G.finish_work()')
+      assert.is_false(menu_opens(200))
+      vim.rpcrequest(channel, 'nvim_input', '<BS><Esc>')
+      vim.wait(50)
+      child('_G.finish_work()')
+      assert.is_false(menu_opens(200))
     end)
 
-    it('does nothing after Insert mode ends', function()
-      load_runtime()
-      vim.api.nvim_exec_autocmds('InsertLeave', {})
-      progress('end')
-      assert.same({}, shown)
+    it('stops asking when the server has nothing to offer', function()
+      child('_G.types_loaded, _G.requests = false, 0')
+      for _ = 1, 10 do
+        child('_G.finish_work()')
+        vim.wait(30)
+      end
+      local requests = child('return _G.requests')
+      assert.is_true(requests > 0 and requests <= 5, requests)
     end)
 
-    it('does nothing once the cursor has left the word', function()
-      load_runtime()
-      type_line('vim.api, other')
-      progress('end')
-      assert.same({}, shown)
-    end)
-
-    it('does nothing for later work by the server', function()
-      load_runtime()
-      vim.api.nvim_exec_autocmds('User', { pattern = 'BlinkCmpMenuOpen' })
-      progress('end')
-      progress('begin')
-      progress('end')
-      assert.same({}, shown)
+    it('does nothing if blink.cmp cannot show the menu', function()
+      child("require('blink.cmp').show = nil")
+      assert.has_no.errors(function()
+        child('_G.finish_work()')
+      end)
+      assert.equals('', child('return vim.v.errmsg'))
+      assert.is_false(menu_opens(100))
     end)
   end)
 
