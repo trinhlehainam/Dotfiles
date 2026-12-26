@@ -30,7 +30,7 @@ Source and setup errors and error-level notifications fail the check. It collect
 
 ## Short feedback during development
 
-While editing, use `make test-nvim SPEC=tests/plenary/spec/project_detection_spec.lua` with the relevant spec and installed plugins. For a full check, `make test-ci-summary` runs the same pinned suite as `make test-ci`. It prints the log path before starting, then a pass summary or the last 30 lines on failure. The complete log stays in `TMPDIR` (default `/tmp`) so you can inspect warnings or share the result without rerunning the suite.
+While editing, use `make test-nvim SPEC=tests/plenary/spec/project_detection_spec.lua` with the relevant spec and installed plugins. For a full check, `make test-ci-summary` runs the same pinned suite as `make test-ci`. It prints the log path before starting, then a pass summary or up to 30 lines from the first failing spec. For setup failures it shows the end of the log. The complete log stays in `TMPDIR` (default `/tmp`) so you can inspect warnings or share the result without rerunning the suite.
 
 For a change that needs both Neovim versions, run them one at a time on a memory-constrained host. Run startup benchmarks separately from the suite and other CPU-heavy tasks.
 

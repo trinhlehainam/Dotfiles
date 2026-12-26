@@ -15,9 +15,16 @@ if sh tests/run-ci.sh >"$log" 2>&1; then
       else
         print "Neovim checks passed."
     }
-  ' "$log"
+  ' "$log" || printf 'Neovim checks passed.\n'
 else
   status=$?
-  tail -n 30 "$log" >&2
+  # The spec runner continues after a failure, so the tail may only show passes.
+  awk '
+    { gsub(/\033\[[0-9;]*m/, "") }
+    /^Scheduling: / && found { exit }
+    /^Fail[[:space:]]+\|\||^We had an unexpected error:| exited with code [0-9]+, signal / { found = 1 }
+    found { print; if (++lines == 30) exit }
+    END { exit !found }
+  ' "$log" >&2 || tail -n 30 "$log" >&2 || :
   exit "$status"
 fi
