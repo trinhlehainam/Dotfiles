@@ -1,18 +1,17 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { resolveSourceStateRoot } from "./chezmoi-paths";
+import { targetNameFor } from "./shared-externals";
 import { tools } from "./tools.config";
 
 const cwd = resolve(import.meta.dir, "..");
 const sourceRoot = resolveSourceStateRoot(cwd);
 const source = relative(cwd, sourceRoot).split(sep).join("/");
-const generated = [".shared-configs.json", ".chezmoiremove"].map(name => posix.join(source, name));
-// Source directories where users may keep ordinary chezmoi files beside the shared ones.
-const sourceRoots = tools.flatMap(({ targets }) =>
-  Object.values(targets).map(({ targetPrefix }) => posix.join(source, targetPrefix.replace(/^\./, "dot_"))),
+const wrapperRoots = tools.flatMap(({ targets }) =>
+  Object.values(targets).map(({ wrapperRoot }) => posix.join(source, wrapperRoot)),
 );
 
 test("the deployment registry covers the shared tools and points to existing source directories", () => {
@@ -26,14 +25,23 @@ test("the deployment registry covers the shared tools and points to existing sou
   expect(missing).toEqual([]);
 });
 
-// chezmoi reads the file only from the directory that it is pointed at, and worktree-dev.ts points
-// it at the source state. Older versions can delete that whole directory.
-test("both possible source directories require the same chezmoi version", () => {
-  const version = (dir: string) => readFileSync(join(dir, ".chezmoiversion"), "utf8");
-  expect(version(sourceRoot)).toBe(version(cwd));
+// Windows reads attributes in these names, and removes empty files. Linux and macOS do neither.
+test("shared files deploy under the same names and contents on every platform", () => {
+  const shared = join(sourceRoot, ".shared-configs");
+  const files = readdirSync(shared, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && !entry.name.startsWith("."))
+    .map(entry => relative(shared, join(entry.parentPath, entry.name)).split(sep).join("/"));
+  expect(files.length).toBeGreaterThan(0);
+  expect(files.filter(file => targetNameFor(`${file}.tmpl`) !== file)).toEqual([]);
+  expect(files.filter(file => /(?:^|\/)\./.test(file))).toEqual([]);
+  expect(files.filter(file => statSync(join(shared, file)).size === 0)).toEqual([]);
 });
 
-test("the Git index contains sources, never the generated file list or removal manifest", () => {
+test("the Git index contains sources, never generated wrappers, the file list or the removal manifest", () => {
+  const generated = [
+    ...wrapperRoots.map(root => posix.join(root, "*.tmpl")),
+    ...[".chezmoiremove", ".shared-configs.json"].map(name => posix.join(source, name)),
+  ];
   const files = execFileSync("git", ["ls-files", "-z", "--", ...generated], { cwd });
   expect(files.toString().split("\0").filter(Boolean)).toEqual([]);
 });
@@ -44,7 +52,7 @@ test("tracked Bun tests stay under the discovery root in bunfig.toml", () => {
   expect(tracked.filter(file => testFile.test(file) && !file.startsWith("scripts/"))).toEqual([]);
 });
 
-test("Git ignores generated files and chezmoi deploys only the intended platform's files", () => {
+test("Git ignores generated wrappers and chezmoi deploys only the intended platform's files", () => {
   const temp = mkdtempSync(join(tmpdir(), "shared-tool-layout-"));
   const repo = join(temp, "repo");
   const dest = join(temp, "dest");
@@ -58,16 +66,16 @@ test("Git ignores generated files and chezmoi deploys only the intended platform
     copyFileSync(join(sourceRoot, ".chezmoiignore"), join(repo, source, ".chezmoiignore"));
     execFileSync("git", ["init", "--quiet", "--template=", repo]);
 
-    const files = sourceRoots.map(root => posix.join(root, probe));
-    for (const file of [...files, ...generated]) {
-      mkdirSync(dirname(join(repo, file)), { recursive: true });
-      writeFileSync(join(repo, file), "");
+    const wrappers = wrapperRoots.map(root => posix.join(root, probe + ".tmpl"));
+    for (const wrapper of wrappers) {
+      const file = join(repo, wrapper);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "shared content\n");
     }
-    for (const file of files) writeFileSync(join(repo, file), "probe\n");
     const visible = execFileSync("git", [
-      "ls-files", "--others", "--exclude-per-directory=.gitignore", "--", ...files, ...generated,
+      "ls-files", "--others", "--exclude-per-directory=.gitignore", "--", ...wrappers,
     ], { cwd: repo, encoding: "utf8" });
-    expect(visible.trim().split("\n").sort()).toEqual(files.sort());
+    expect(visible).toBe("");
 
     for (const os of ["linux", "darwin", "windows"]) {
       writeFileSync(config, `[data.chezmoi]\nos = "${os}"\n`);

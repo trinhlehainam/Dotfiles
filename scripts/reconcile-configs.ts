@@ -1,6 +1,5 @@
-import {
-  existsSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync, type Dirent,
-} from "node:fs";
+import { Glob } from "bun";
+import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -9,6 +8,7 @@ import {
   resolveBasePaths,
   tokenizeShellWords,
 } from "./chezmoi-paths.ts";
+import { reconcileExternals, StopError } from "./shared-externals.ts";
 import { type ToolConfig, tools as defaultTools, validateToolRegistry } from "./tools.config.ts";
 
 export {
@@ -23,18 +23,38 @@ export type LogMode = "info" | "verbose" | "debug";
 
 type LogLevel = "ERROR" | "INFO" | "VERBOSE" | "DEBUG";
 
-/** Entries of a chezmoi `.chezmoiexternal` file, keyed by target path. */
-type Externals = Record<string, { type: "file"; url: string }>;
-
-type ReconcileRuntime = {
-  hostHome: string;
-  hostKind: PlatformKind;
-  logger: Logger;
-  logMode: LogMode;
-  rawRoot: string;
-  repoRoot: string;
+type PlatformConfig = {
+  kind: PlatformKind;
+  wrapperRoot: string;
   targetPrefix: string;
+  targetRoot: string;
+};
+
+type ExpectedWrapper = {
+  platform: PlatformConfig;
+  relativePath: string;
+  wrapperPath: string;
+  content: string;
+};
+
+type ExistingWrapper = {
+  platform: PlatformConfig;
+  wrapperPath: string;
+};
+
+export type ReconcileRuntime = {
+  hostKind: PlatformKind;
+  hostHome: string;
+  hostPlatform: PlatformConfig;
+  logMode: LogMode;
+  logPrefix: string;
+  platforms: PlatformConfig[];
+  platformConfigs: Record<PlatformKind, PlatformConfig>;
+  rawRoot: string;
+  removeManifestPath: string;
+  repoRoot: string;
   tool: ToolConfig;
+  logger: Logger;
 };
 
 type Logger = {
@@ -55,6 +75,8 @@ export type ReconcileOptions = {
   hostKind?: PlatformKind;
   logMode?: LogMode;
   now?: () => Date;
+  rawRoot?: string;
+  removeManifestPath?: string;
   repoRoot?: string;
   sourceStateRoot?: string;
   stderr?: (line: string) => void;
@@ -78,6 +100,8 @@ export type RunCliOptions = ReconcileOptions & {
   exit?: (code: number) => void;
 };
 
+const allFilesGlob = new Glob("**/*");
+const wrapperFilesGlob = new Glob("**/*.tmpl");
 const defaultRepoRoot = path.resolve(import.meta.dir, "..");
 const defaultHostKind: PlatformKind = process.platform === "win32" ? "windows" : "unix";
 
@@ -93,6 +117,27 @@ export function resolveLogMode(rawChezMoiArgs: string): LogMode {
   });
 
   return values.debug ? "debug" : values.verbose ? "verbose" : "info";
+}
+
+function createPlatformConfigs(
+  tool: ToolConfig,
+  sourceStateRoot: string,
+  hostHome: string,
+): Record<PlatformKind, PlatformConfig> {
+  return {
+    unix: {
+      kind: "unix",
+      wrapperRoot: path.join(sourceStateRoot, ...tool.targets.unix.wrapperRoot.split("/")),
+      targetPrefix: tool.targets.unix.targetPrefix,
+      targetRoot: path.join(hostHome, ...tool.targets.unix.targetPrefix.split("/")),
+    },
+    windows: {
+      kind: "windows",
+      wrapperRoot: path.join(sourceStateRoot, ...tool.targets.windows.wrapperRoot.split("/")),
+      targetPrefix: tool.targets.windows.targetPrefix,
+      targetRoot: path.join(hostHome, ...tool.targets.windows.targetPrefix.split("/")),
+    },
+  };
 }
 
 function formatTimestamp(date: Date = new Date()): string {
@@ -144,32 +189,39 @@ function createLogger(logPrefix: string, logMode: LogMode, writers: LogWriters):
   };
 }
 
-function createRuntime(
-  tool: ToolConfig,
-  options: ReconcileOptions,
-  sourceStateRoot: string,
-): ReconcileRuntime {
+function createRuntime(tool: ToolConfig, options: ReconcileOptions = {}): ReconcileRuntime {
+  const { repoRoot, sourceStateRoot } = resolveBasePaths(options, defaultRepoRoot);
+  const hostHome = options.hostHome ?? os.homedir();
   const hostKind = options.hostKind ?? defaultHostKind;
-  const target = tool.targets[hostKind];
   const logMode = options.logMode ?? resolveLogMode(process.env.CHEZMOI_ARGS ?? "");
+  const platformConfigs = createPlatformConfigs(tool, sourceStateRoot, hostHome);
+  const hostPlatform = platformConfigs[hostKind];
+  const logPrefix = `[reconcile-configs/${tool.name}]`;
+  const writers: LogWriters = {
+    stdout: options.stdout ?? ((line) => process.stdout.write(line)),
+    stderr: options.stderr ?? ((line) => process.stderr.write(line)),
+    now: options.now ?? (() => new Date()),
+  };
 
-  if (target === undefined) {
+  if (hostPlatform === undefined) {
     throw new Error(`unsupported host platform: ${hostKind}`);
   }
 
   return {
-    hostHome: options.hostHome ?? os.homedir(),
     hostKind,
-    logger: createLogger(`[reconcile-configs/${tool.name}]`, logMode, {
-      stdout: options.stdout ?? ((line) => process.stdout.write(line)),
-      stderr: options.stderr ?? ((line) => process.stderr.write(line)),
-      now: options.now ?? (() => new Date()),
-    }),
+    hostHome,
+    hostPlatform,
     logMode,
-    rawRoot: path.join(sourceStateRoot, tool.source),
-    repoRoot: resolveBasePaths(options, defaultRepoRoot).repoRoot,
-    targetPrefix: target.targetPrefix,
+    logPrefix,
+    // The other platform's directory is ignored by chezmoi here, and WSL may use the same checkout.
+    platforms: [hostPlatform],
+    platformConfigs,
+    rawRoot: options.rawRoot ?? path.join(sourceStateRoot, ...tool.source.split("/")),
+    removeManifestPath:
+      options.removeManifestPath ?? path.join(sourceStateRoot, ".chezmoiremove"),
+    repoRoot,
     tool,
+    logger: createLogger(logPrefix, logMode, writers),
   };
 }
 
@@ -177,45 +229,104 @@ function toPosixPath(value: string): string {
   return value.split(path.sep).join(path.posix.sep);
 }
 
-function displayRawPath(runtime: ReconcileRuntime, relativePath: string): string {
-  return toPosixPath(path.relative(runtime.repoRoot, path.join(runtime.rawRoot, relativePath)));
+function fromPosixPath(value: string): string {
+  return value.split(path.posix.sep).join(path.sep);
 }
 
-/**
- * URL of a file that chezmoi reads from disk. chezmoi uses the URL path as the file name, so
- * `file:///C:/x` would open `/C:/x`. The `//./` device prefix keeps the drive letter valid.
- */
-export function fileUrl(absolutePath: string): string {
-  const posixPath = absolutePath.replaceAll("\\", "/").replace(/^(?=[A-Za-z]:\/)/, "//./");
-  return `file://${posixPath.split("/").map(encodeURIComponent).join("/").replace(/%3A/g, ":")}`;
+function displayRepoPath(runtime: ReconcileRuntime, targetPath: string): string {
+  return toPosixPath(path.relative(runtime.repoRoot, targetPath));
 }
 
-/** Lists regular files as sorted POSIX paths, skipping names that start with a dot. */
-function listFiles(rootDir: string, relativeDir = ""): string[] {
-  let entries: Dirent[];
+function displayRawSourcePath(runtime: ReconcileRuntime, relativePath: string): string {
+  const displayRoot = toPosixPath(path.relative(runtime.repoRoot, runtime.rawRoot));
+  return path.posix.join(displayRoot, relativePath);
+}
+
+function targetPathFor(platform: PlatformConfig, relativePath: string): string {
+  return path.posix.join(platform.targetPrefix, relativePath);
+}
+
+function absoluteTargetPath(runtime: ReconcileRuntime, entry: string): string {
+  return path.join(runtime.hostHome, fromPosixPath(entry));
+}
+
+function wrapperContent(toolSource: string, relativePath: string): string {
+  const includePath = path.posix.join(toolSource, relativePath);
+  return `{{- include ${JSON.stringify(includePath)} -}}`;
+}
+
+function expectedWrapperFor(
+  platform: PlatformConfig,
+  toolSource: string,
+  relativePath: string,
+): ExpectedWrapper {
+  const relativeFsPath = fromPosixPath(relativePath);
+
+  return {
+    platform,
+    relativePath,
+    wrapperPath: path.join(platform.wrapperRoot, relativeFsPath) + ".tmpl",
+    content: wrapperContent(toolSource, relativePath),
+  };
+}
+
+function wrapperTargetPath(
+  platform: PlatformConfig,
+  wrapperPath: string,
+): string {
+  const relativeWrapperPath = toPosixPath(path.relative(platform.wrapperRoot, wrapperPath));
+  const relativeTargetPath = relativeWrapperPath.replace(/\.tmpl$/, "");
+  return targetPathFor(platform, relativeTargetPath);
+}
+
+async function pathExists(targetPath: string): Promise<boolean> {
   try {
-    entries = readdirSync(path.join(rootDir, relativeDir), { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return [];
-    }
-    throw error;
+    await fs.access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function scanFiles(glob: Glob, rootDir: string): Promise<string[]> {
+  if (!(await pathExists(rootDir))) {
+    return [];
   }
 
-  return entries
-    .flatMap((entry) => {
-      const relativePath = path.posix.join(relativeDir, entry.name);
-      if (entry.isDirectory()) {
-        return listFiles(rootDir, relativePath);
-      }
-      return entry.isFile() && !entry.name.startsWith(".") ? [relativePath] : [];
-    })
-    .sort();
+  const filePaths: string[] = [];
+
+  for await (const filePath of glob.scan({
+    cwd: rootDir,
+    dot: true,
+    absolute: true,
+    onlyFiles: true,
+  })) {
+    filePaths.push(filePath);
+  }
+
+  filePaths.sort((left, right) => left.localeCompare(right));
+  return filePaths;
 }
 
-function readIfExists(targetPath: string): string | null {
+async function listRawRelativePaths(rootDir: string): Promise<string[]> {
+  const filePaths = await scanFiles(allFilesGlob, rootDir);
+
+  return filePaths
+    .filter((filePath) => !path.basename(filePath).startsWith("."))
+    .map((filePath) => toPosixPath(path.relative(rootDir, filePath)))
+    .sort((left, right) => left.localeCompare(right));
+}
+
+async function listExistingWrappers(
+  platform: PlatformConfig,
+): Promise<ExistingWrapper[]> {
+  const filePaths = await scanFiles(wrapperFilesGlob, platform.wrapperRoot);
+  return filePaths.map((wrapperPath) => ({ platform, wrapperPath }));
+}
+
+async function readFileIfExists(targetPath: string): Promise<string | null> {
   try {
-    return readFileSync(targetPath, "utf8");
+    return await fs.readFile(targetPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
@@ -225,159 +336,301 @@ function readIfExists(targetPath: string): string | null {
   }
 }
 
-/** Replaces the file in one step, so concurrent and interrupted runs never expose partial content. */
-function writeFileIfChanged(targetPath: string, content: string): boolean {
-  if (readIfExists(targetPath) === content) {
+async function writeTextFile(targetPath: string, content: string): Promise<void> {
+  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  await fs.writeFile(targetPath, content, "utf8");
+}
+
+async function ensureWrapper(
+  runtime: ReconcileRuntime,
+  expectedWrapper: ExpectedWrapper,
+): Promise<boolean> {
+  const currentContent = await readFileIfExists(expectedWrapper.wrapperPath);
+
+  if (currentContent === expectedWrapper.content) {
     return false;
   }
 
-  const temporaryPath = `${targetPath}.${process.pid}.tmp`;
-  writeFileSync(temporaryPath, content);
-  try {
-    renameSync(temporaryPath, targetPath);
-  } catch {
-    // Windows refuses to replace a file that another process holds open.
-    writeFileSync(targetPath, content);
-    rmSync(temporaryPath, { force: true });
+  await writeTextFile(expectedWrapper.wrapperPath, expectedWrapper.content);
+
+  if (currentContent === null) {
+    runtime.logger.debug(
+      `Adding wrapper: ${displayRawSourcePath(runtime, expectedWrapper.relativePath)} -> ${displayRepoPath(runtime, expectedWrapper.wrapperPath)}`,
+    );
+    return true;
   }
+
+  return false;
+}
+
+async function writeFileIfChanged(targetPath: string, content: string): Promise<boolean> {
+  const currentContent = await readFileIfExists(targetPath);
+
+  if (currentContent === content) {
+    return false;
+  }
+
+  await writeTextFile(targetPath, content);
   return true;
 }
 
-function readPreviousTargets(externalsPath: string): string[] {
-  try {
-    return Object.keys(JSON.parse(readIfExists(externalsPath) ?? "{}") as Externals);
-  } catch {
+async function pruneEmptyDirectories(rootDir: string): Promise<void> {
+  if (!(await pathExists(rootDir))) {
+    return;
+  }
+
+  async function prune(currentDir: string): Promise<void> {
+    const entries = await fs.readdir(currentDir, { withFileTypes: true });
+
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        await prune(path.join(currentDir, entry.name));
+      }
+    }
+
+    const remainingEntries = await fs.readdir(currentDir);
+    if (currentDir !== rootDir && remainingEntries.length === 0) {
+      await fs.rmdir(currentDir);
+    }
+  }
+
+  await prune(rootDir);
+}
+
+async function readExistingRemoveEntries(removeManifestPath: string): Promise<string[]> {
+  if (!(await pathExists(removeManifestPath))) {
     return [];
   }
+
+  const content = await fs.readFile(removeManifestPath, "utf8");
+
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
 }
 
-/** A file in a chezmoi source directory that belongs to a shared tool. */
-type SourceFile = { kind: string; legacy: boolean; rawPath: string; sourcePath: string };
-
-function sourceRootFor(sourceStateRoot: string, targetPrefix: string): string {
-  return path.join(sourceStateRoot, targetPrefix.replace(/^\./, "dot_"));
+function hostExpectedTargets(runtime: ReconcileRuntime, relativePaths: string[]): Set<string> {
+  return new Set(
+    relativePaths.map((relativePath) => targetPathFor(runtime.hostPlatform, relativePath)),
+  );
 }
 
-/** Path of the target that chezmoi derives from a source path, relative to the same directory. */
-function targetNameFor(sourceName: string): string {
-  return sourceName
-    .split("/")
-    .map((name) =>
-      name
-        .replace(/^(?:(?:create|modify|symlink|encrypted|private|readonly|empty|executable|exact|literal)_)*/, "")
-        .replace(/^dot_/, "."),
+async function shouldKeepHostRemovalEntry(
+  runtime: ReconcileRuntime,
+  entry: string,
+  expectedTargets: Set<string>,
+): Promise<boolean> {
+  if (!entry.startsWith(`${runtime.hostPlatform.targetPrefix}/`)) {
+    return false;
+  }
+
+  if (expectedTargets.has(entry)) {
+    return false;
+  }
+
+  return pathExists(absoluteTargetPath(runtime, entry));
+}
+
+async function removeStaleWrappers(
+  runtime: ReconcileRuntime,
+  staleWrappers: ExistingWrapper[],
+): Promise<void> {
+  if (staleWrappers.length === 0) {
+    return;
+  }
+
+  runtime.logger.debug(`Removing ${staleWrappers.length} stale wrapper(s)`);
+
+  for (const { platform, wrapperPath } of staleWrappers) {
+    runtime.logger.debug(
+      `Removing stale wrapper: ${displayRepoPath(runtime, wrapperPath)} -> ${wrapperTargetPath(platform, wrapperPath)}`,
+    );
+    await fs.rm(wrapperPath);
+  }
+}
+
+async function addMissingWrappers(
+  runtime: ReconcileRuntime,
+  expectedWrappers: ExpectedWrapper[],
+): Promise<void> {
+  for (const expectedWrapper of expectedWrappers) {
+    await ensureWrapper(runtime, expectedWrapper);
+  }
+}
+
+function groupExpectedWrappersByRawPath(
+  expectedWrappers: ExpectedWrapper[],
+): Map<string, ExpectedWrapper[]> {
+  const grouped = new Map<string, ExpectedWrapper[]>();
+
+  for (const expectedWrapper of expectedWrappers) {
+    const current = grouped.get(expectedWrapper.relativePath) ?? [];
+    current.push(expectedWrapper);
+    grouped.set(expectedWrapper.relativePath, current);
+  }
+
+  return grouped;
+}
+
+function addedRawRelativePaths(
+  expectedWrappers: ExpectedWrapper[],
+  existingWrapperPaths: Set<string>,
+): string[] {
+  return Array.from(groupExpectedWrappersByRawPath(expectedWrappers).entries())
+    .filter(([, wrappers]) =>
+      wrappers.every((expectedWrapper) => !existingWrapperPaths.has(expectedWrapper.wrapperPath)),
     )
-    .join("/")
-    .replace(/(?:\.literal|\.tmpl)+$/, "");
+    .map(([relativePath]) => relativePath)
+    .sort((left, right) => left.localeCompare(right));
 }
 
-/** Finds include templates from earlier commits, for every platform, and ordinary source files. */
-function findSourceFiles(tool: ToolConfig, sourceStateRoot: string): SourceFile[] {
-  return Object.entries(tool.targets).flatMap(([kind, { targetPrefix }]) => {
-    const root = sourceRootFor(sourceStateRoot, targetPrefix);
+function removedRawRelativePaths(staleWrappers: ExistingWrapper[]): string[] {
+  const removed = new Set<string>();
 
-    return listFiles(root).flatMap((name) => {
-      const sourcePath = path.join(root, name);
-      const wrappedPath = name.replace(/\.tmpl$/, "");
-      const include = JSON.stringify(path.posix.join(tool.source, wrappedPath));
-      const content = readIfExists(sourcePath);
-      if (content === null) {
-        return []; // Another run just removed it.
-      }
+  for (const { platform, wrapperPath } of staleWrappers) {
+    const targetPath = wrapperTargetPath(platform, wrapperPath);
+    removed.add(targetPath.slice(`${platform.targetPrefix}/`.length));
+  }
 
-      const legacy = name !== wrappedPath && content === `{{- include ${include} -}}`;
-      return [{ kind, legacy, rawPath: legacy ? wrappedPath : targetNameFor(name), sourcePath }];
-    });
-  });
+  return Array.from(removed).sort((left, right) => left.localeCompare(right));
 }
 
-/** An expected stop, reported without a stack trace. */
-class StopError extends Error {}
-
-/**
- * `chezmoi merge-all` gives all shared files of one directory the same source path, so each merge
- * would overwrite the one before. Other commands leave at most a file that assertNoLeftovers reports.
- */
-function assertMergeAllIsSafe(runtime: ReconcileRuntime, rawPaths: string[]): void {
-  const targetRoot = path.join(process.env.CHEZMOI_DEST_DIR ?? runtime.hostHome, runtime.targetPrefix);
-  const outdated = rawPaths.filter(
-    (rawPath) =>
-      readIfExists(path.join(targetRoot, rawPath)) !== readIfExists(path.join(runtime.rawRoot, rawPath)),
+async function writeRemoveManifest(
+  removeManifestPath: string,
+  removeEntries: Set<string>,
+  logger: Logger,
+): Promise<void> {
+  const sortedRemoveEntries = Array.from(removeEntries).sort((left, right) =>
+    left.localeCompare(right),
   );
-  const clashing = outdated.filter((rawPath) =>
-    outdated.some((other) => other !== rawPath && path.dirname(other) === path.dirname(rawPath)),
+  const content =
+    sortedRemoveEntries.length > 0 ? `${sortedRemoveEntries.join("\n")}\n` : "";
+
+  const updated = await writeFileIfChanged(removeManifestPath, content);
+
+  if (updated) {
+    logger.debug(`Updated remove manifest: ${removeManifestPath}`);
+  }
+}
+
+function hostRemoveEntries(
+  runtime: ReconcileRuntime,
+  staleWrappers: ExistingWrapper[],
+): Set<string> {
+  return new Set(
+    staleWrappers
+      .filter(({ platform }) => platform.kind === runtime.hostKind)
+      .map(({ platform, wrapperPath }) => wrapperTargetPath(platform, wrapperPath)),
+  );
+}
+
+/** @internal Core reconciliation logic for a single tool, returns summary and removal entries without writing the manifest. */
+async function reconcileToolCore(
+  tool: ToolConfig,
+  options: ReconcileOptions,
+): Promise<{ summary: ReconcileSummary; removeEntries: Set<string> }> {
+  const runtime = createRuntime(tool, options);
+
+  runtime.logger.debug(
+    `Configuration loaded: host=${runtime.hostKind} log_mode=${runtime.logMode}`,
+  );
+  runtime.logger.debug(`Canonical raw root: ${runtime.rawRoot}`);
+  runtime.logger.debug(`Unix wrapper root: ${runtime.platformConfigs.unix.wrapperRoot}`);
+  runtime.logger.debug(
+    `Windows wrapper root: ${runtime.platformConfigs.windows.wrapperRoot}`,
+  );
+  runtime.logger.debug(`Host target root: ${runtime.hostPlatform.targetRoot}`);
+  runtime.logger.debug(`Remove manifest: ${runtime.removeManifestPath}`);
+
+  if (!(await pathExists(runtime.rawRoot))) {
+    throw new Error(`canonical raw tree not found for tool "${tool.name}": ${runtime.rawRoot}`);
+  }
+
+  const rawRelativePaths = await listRawRelativePaths(runtime.rawRoot);
+  const expectedWrappers = rawRelativePaths.flatMap((relativePath) =>
+    runtime.platforms.map((platform) =>
+      expectedWrapperFor(platform, tool.source, relativePath),
+    ),
+  );
+  const expectedWrapperPaths = new Set(
+    expectedWrappers.map((expectedWrapper) => expectedWrapper.wrapperPath),
   );
 
-  if (clashing.length > 0) {
-    throw new StopError(
-      [
-        "`chezmoi merge-all` cannot merge several shared files from one directory. Nothing was changed.",
-        ...clashing.map((rawPath) => `  ${path.join(targetRoot, rawPath)}`),
-        `To keep an edit made to one of these, first copy it to the same file in ${runtime.rawRoot}`,
-        "Then update them. This asks before it overwrites an edited file:",
-        `  chezmoi apply ${quote(targetRoot, runtime.hostKind)}`,
-      ].join("\n"),
-    );
+  const existingWrappers = (
+    await Promise.all(runtime.platforms.map((platform) => listExistingWrappers(platform)))
+  ).flat();
+  const existingWrapperPaths = new Set(
+    existingWrappers.map(({ wrapperPath }) => wrapperPath),
+  );
+
+  const staleWrappers = existingWrappers.filter(
+    ({ wrapperPath }) => !expectedWrapperPaths.has(wrapperPath),
+  );
+  const addedRawPaths = addedRawRelativePaths(expectedWrappers, existingWrapperPaths);
+  const removedRawPaths = removedRawRelativePaths(staleWrappers);
+
+  runtime.logger.verbose(`Scanned ${rawRelativePaths.length} raw ${tool.name} file(s)`);
+  for (const relativePath of addedRawPaths) {
+    runtime.logger.verbose(`Added raw file: ${displayRawSourcePath(runtime, relativePath)}`);
   }
-}
-
-/** Quotes a path for PowerShell on Windows and for POSIX shells elsewhere. */
-function quote(value: string, hostKind: PlatformKind): string {
-  return `'${value.replaceAll("'", hostKind === "windows" ? "''" : `'\\''`)}'`;
-}
-
-/** Files that make chezmoi reject the source state. They may hold the user's text, so keep them. */
-function assertNoLeftovers({ hostKind, rawRoot }: ReconcileRuntime, sourceFiles: SourceFile[], rawPaths: string[]): void {
-  const leftovers = sourceFiles.flatMap(({ kind, legacy, rawPath, sourcePath }) => {
-    const stray = path.basename(sourcePath) === "create_empty_";
-    if (kind !== hostKind || legacy || !(stray || rawPaths.includes(rawPath))) {
-      return [];
-    }
-    const sharedPath = path.join(rawRoot, stray ? path.dirname(rawPath) : rawPath);
-    return [{ sharedPath: stray ? `the right file in ${sharedPath}` : sharedPath, sourcePath }];
-  });
-
-  if (leftovers.length > 0) {
-    const remove = hostKind === "windows" ? "Remove-Item -LiteralPath" : "rm";
-    throw new StopError(
-      [
-        "These files in the chezmoi source clash with shared files. Nothing was changed.",
-        "First move any text you want to keep:",
-        ...leftovers.map(({ sharedPath, sourcePath }) => `  from ${sourcePath}\n    to ${sharedPath}`),
-        "Then delete them:",
-        ...leftovers.map(({ sourcePath }) => `  ${remove} ${quote(sourcePath, hostKind)}`),
-      ].join("\n"),
-    );
+  for (const relativePath of removedRawPaths) {
+    runtime.logger.verbose(`Removed raw file: ${displayRawSourcePath(runtime, relativePath)}`);
   }
-}
 
-function removeLegacyWrapper({ sourcePath }: SourceFile): void {
-  try {
-    rmSync(sourcePath, { force: true });
-  } catch (error) {
-    // Windows reports an error when another run deletes the same file at the same moment.
-    if (existsSync(sourcePath)) {
-      throw error;
+  const removeEntries = hostRemoveEntries(runtime, staleWrappers);
+
+  await removeStaleWrappers(runtime, staleWrappers);
+
+  for (const platform of runtime.platforms) {
+    await pruneEmptyDirectories(platform.wrapperRoot);
+  }
+
+  await addMissingWrappers(runtime, expectedWrappers);
+
+  const expectedTargets = hostExpectedTargets(runtime, rawRelativePaths);
+
+  const previousRemoveEntries = await readExistingRemoveEntries(runtime.removeManifestPath);
+  for (const entry of previousRemoveEntries) {
+    if (await shouldKeepHostRemovalEntry(runtime, entry, expectedTargets)) {
+      removeEntries.add(entry);
     }
   }
+
+  const summary: ReconcileSummary = {
+    raw: rawRelativePaths.length,
+    added: addedRawPaths.length,
+    removed: removedRawPaths.length,
+    host: runtime.hostKind,
+    targetRoot: runtime.hostPlatform.targetRoot,
+    toolName: tool.name,
+  };
+
+  runtime.logger.info(
+    [
+      `tool=${summary.toolName}`,
+      `raw=${summary.raw}`,
+      `added=${summary.added}`,
+      `removed=${summary.removed}`,
+      `host=${summary.host}`,
+      `target_root=${summary.targetRoot}`,
+    ].join(" "),
+  );
+
+  return { summary, removeEntries };
 }
 
-/** Runs every time, so that directories left by an interrupted run also go away. */
-function pruneEmptyDirectories(dir: string): void {
-  try {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        pruneEmptyDirectories(path.join(dir, entry.name));
-      }
-    }
-    rmdirSync(dir);
-  } catch {
-    // The directory still has files, or another run already removed it.
-  }
-}
+/** Generates include templates for one tool. Only Windows deploys through them. */
+export async function reconcileTool(
+  tool: ToolConfig,
+  options: ReconcileOptions = {},
+): Promise<ReconcileSummary> {
+  const { summary, removeEntries } = await reconcileToolCore(tool, options);
 
-function overlaps(left: string, right: string): boolean {
-  return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+  const runtime = createRuntime(tool, options);
+  await writeRemoveManifest(runtime.removeManifestPath, removeEntries, runtime.logger);
+
+  return summary;
 }
 
 export async function reconcileAllTools(
@@ -386,120 +639,35 @@ export async function reconcileAllTools(
 ): Promise<ReconcileAllSummary> {
   validateToolRegistry(toolList);
 
-  const sourceStateRoot = path.resolve(resolveBasePaths(options, defaultRepoRoot).sourceStateRoot);
-  const externalsPath = path.join(sourceStateRoot, ".shared-configs.json");
-  const removeManifestPath = path.join(sourceStateRoot, ".chezmoiremove");
+  const { sourceStateRoot } = resolveBasePaths(options, defaultRepoRoot);
+  const removeManifestPath = options.removeManifestPath ?? path.join(sourceStateRoot, ".chezmoiremove");
 
-  // Another run writes the manifest, then the list, then deletes wrappers. Reading in the opposite
-  // order means that a file missing from an earlier step is always covered by the next one.
-  const sourceFiles = toolList.map((tool) => findSourceFiles(tool, sourceStateRoot));
-  const previousTargets = readPreviousTargets(externalsPath);
-  const previousRemoveEntries = (readIfExists(removeManifestPath) ?? "").split(/\r?\n/);
-  const externals: Externals = {};
-  const candidates: string[] = [];
+  if ((options.hostKind ?? defaultHostKind) === "unix") {
+    const runtimes = toolList.map((tool) => createRuntime(tool, options));
+    return { tools: reconcileExternals(runtimes, sourceStateRoot, removeManifestPath) };
+  }
 
-  const summaries = toolList.map((tool, index): ReconcileSummary => {
-    const runtime = createRuntime(tool, options, sourceStateRoot);
-    const { hostHome, logger, rawRoot, targetPrefix } = runtime;
+  const summaries: ReconcileSummary[] = [];
+  const allRemoveEntries = new Set<string>();
 
-    if (!existsSync(rawRoot)) {
-      throw new Error(`canonical raw tree not found for tool "${tool.name}": ${rawRoot}`);
-    }
+  for (const tool of toolList) {
+    const { summary, removeEntries } = await reconcileToolCore(tool, options);
+    summaries.push(summary);
 
-    const rawPaths = listFiles(rawRoot);
-    for (const rawPath of rawPaths) {
-      externals[`${targetPrefix}/${rawPath}`] = {
-        type: "file",
-        url: fileUrl(path.join(rawRoot, rawPath)),
-      };
-    }
-
-    const prefix = `${targetPrefix}/`;
-    assertNoLeftovers(runtime, sourceFiles[index]!, rawPaths);
-    if (process.env.CHEZMOI_COMMAND === "merge-all") {
-      assertMergeAllIsSafe(runtime, rawPaths);
-    }
-    const moved = new Set(
-      sourceFiles[index]!
-        .filter(({ kind, legacy }) => !legacy && kind === runtime.hostKind)
-        .map(({ rawPath }) => prefix + rawPath),
-    );
-    const previous = new Set([
-      ...previousTargets
-        .filter((target) => target.startsWith(prefix))
-        .map((target) => target.slice(prefix.length)),
-      ...sourceFiles[index]!
-        .filter(({ kind, legacy }) => legacy && kind === runtime.hostKind)
-        .map(({ rawPath }) => rawPath),
-    ]);
-    const added = rawPaths.filter((rawPath) => !previous.has(rawPath));
-    const removed = [...previous].filter((rawPath) => !rawPaths.includes(rawPath)).sort();
-
-    candidates.push(
-      ...[
-        ...removed.map((rawPath) => prefix + rawPath),
-        ...previousRemoveEntries.filter(
-          (entry) => entry.startsWith(prefix) && existsSync(path.join(hostHome, entry)),
-        ),
-      ].filter((entry) => !moved.has(entry)),
-    );
-
-    const summary: ReconcileSummary = {
-      raw: rawPaths.length,
-      added: added.length,
-      removed: removed.length,
-      host: runtime.hostKind,
-      targetRoot: path.join(hostHome, targetPrefix),
-      toolName: tool.name,
-    };
-
-    logger.debug(`Configuration loaded: host=${summary.host} log_mode=${runtime.logMode}`);
-    logger.debug(`Canonical raw root: ${rawRoot}`);
-    logger.debug(`Host target root: ${summary.targetRoot}`);
-    logger.verbose(`Scanned ${summary.raw} raw ${tool.name} file(s)`);
-    for (const rawPath of added) {
-      logger.verbose(`Added raw file: ${displayRawPath(runtime, rawPath)}`);
-    }
-    for (const rawPath of removed) {
-      logger.verbose(`Removed raw file: ${displayRawPath(runtime, rawPath)}`);
-    }
-    logger.info(
-      [
-        `tool=${summary.toolName}`,
-        `raw=${summary.raw}`,
-        `added=${summary.added}`,
-        `removed=${summary.removed}`,
-        `host=${summary.host}`,
-        `target_root=${summary.targetRoot}`,
-      ].join(" "),
-    );
-
-    return summary;
-  });
-
-  // chezmoi rejects removing a path that is also a target, or a parent or child of one.
-  const targets = Object.keys(externals);
-  const removeEntries = [...new Set(candidates)]
-    .filter((entry) => !targets.some((target) => overlaps(entry, target)))
-    .sort();
-
-  writeFileIfChanged(removeManifestPath, removeEntries.map((entry) => `${entry}\n`).join(""));
-  writeFileIfChanged(externalsPath, `${JSON.stringify(externals, null, 1)}\n`);
-  sourceFiles.flat().filter(({ legacy }) => legacy).forEach(removeLegacyWrapper);
-  for (const { targets: platforms } of toolList) {
-    for (const { targetPrefix } of Object.values(platforms)) {
-      pruneEmptyDirectories(sourceRootFor(sourceStateRoot, targetPrefix));
+    for (const entry of removeEntries) {
+      allRemoveEntries.add(entry);
     }
   }
 
-  return { tools: summaries };
-}
+  const logMode = options.logMode ?? resolveLogMode(process.env.CHEZMOI_ARGS ?? "");
+  const writers: LogWriters = {
+    stdout: options.stdout ?? ((line) => process.stdout.write(line)),
+    stderr: options.stderr ?? ((line) => process.stderr.write(line)),
+    now: options.now ?? (() => new Date()),
+  };
+  await writeRemoveManifest(removeManifestPath, allRemoveEntries, createLogger("[reconcile-configs]", logMode, writers));
 
-export async function reconcileTool(
-  tool: ToolConfig,
-  options: ReconcileOptions = {},
-): Promise<ReconcileSummary> {
-  return (await reconcileAllTools(options, [tool])).tools[0]!;
+  return { tools: summaries };
 }
 
 function writeFallbackError(

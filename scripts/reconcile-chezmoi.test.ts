@@ -4,13 +4,15 @@ import {
   copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 // Runs real chezmoi commands through the hook, with every chezmoi path inside a temporary directory.
 const cwd = resolve(import.meta.dir, "..");
 const windows = process.platform === "win32";
 const targetRoot = windows ? "AppData/Local/nvim" : ".config/nvim";
 const sourceDir = windows ? "home/AppData/Local/nvim" : "home/dot_config/nvim";
+// Windows deploys through include templates, as described in shared-externals.ts.
+const unixTest = test.skipIf(windows);
 let temp: string;
 let repo: string;
 
@@ -42,7 +44,7 @@ beforeEach(() => {
   repo = join(temp, "répo #1 100%");
   mkdirSync(join(temp, "ho me"));
   cpSync(join(cwd, "scripts"), join(repo, "scripts"), { recursive: true });
-  for (const name of [".chezmoiroot", ".chezmoiversion", ".gitignore", "home/.chezmoiversion", "home/.chezmoiignore", "home/.chezmoiexternal.json.tmpl"]) {
+  for (const name of [".chezmoiroot", ".chezmoiversion", ".gitignore", "home/.chezmoiignore", "home/.chezmoiexternal.json.tmpl"]) {
     mkdirSync(dirname(join(repo, name)), { recursive: true });
     copyFileSync(join(cwd, name), join(repo, name));
   }
@@ -83,7 +85,7 @@ test("apply deploys raw edits and removes targets whose raw file is gone", () =>
   expect(chezmoi("verify")).toMatchObject({ status: 0 });
 });
 
-test("a raw file can become a directory and back", () => {
+unixTest("a raw file can become a directory and back", () => {
   rmSync(raw("other.lua"));
   write(raw("other.lua/a"), "a\n");
   expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
@@ -94,6 +96,20 @@ test("a raw file can become a directory and back", () => {
   expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
   expect(read(target("other.lua"))).toBe("file\n");
 });
+
+test("the repository's own shared files deploy byte for byte", () => {
+  const shared = join(cwd, "home/.shared-configs/nvim");
+  cpSync(shared, raw("."), { recursive: true });
+  expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
+  const names = readdirSync(shared, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && !entry.name.startsWith("."))
+    .map(entry => relative(shared, join(entry.parentPath, entry.name)));
+  expect(names.length).toBeGreaterThan(100);
+  for (const name of names) {
+    expect(readFileSync(target(name)).equals(readFileSync(join(shared, name)))).toBe(true);
+  }
+  expect(chezmoi("verify")).toMatchObject({ status: 0 });
+}, 30_000);
 
 test("re-add between a pull and apply does not block or revert the pulled files", () => {
   write(raw("init.lua"), "pulled\n");
@@ -115,7 +131,7 @@ test("apply does not overwrite a target edit without a prompt, also after re-add
   expect(read(raw("init.lua"))).toBe("raw edit\n");
 });
 
-test("a file added beside the shared ones is visible to Git and survives the hook", () => {
+unixTest("a file added beside the shared ones is visible to Git and survives the hook", () => {
   expect(spawnSync("git", ["init", "--quiet", "--template=", repo]).status).toBe(0);
   write(target("lua/mine.lua"), "mine\n");
   expect(chezmoi("add", target("lua/mine.lua"))).toMatchObject({ status: 0 });
@@ -137,7 +153,7 @@ test("the hook does not depend on how many files a command names", () => {
   }
 }, 20_000);
 
-test("add works on ordinary files and directories beside the shared ones", () => {
+unixTest("add works on ordinary files and directories beside the shared ones", () => {
   write(target("init.lua backup"), "ordinary\n");
   write(target("new dir/a.lua"), "ordinary\n");
   for (const args of [[target("init.lua backup")], [target("new dir")], ["--recursive=false", target(".")]]) {
@@ -146,7 +162,7 @@ test("add works on ordinary files and directories beside the shared ones", () =>
   expect(chezmoi("apply")).toMatchObject({ status: 0 });
 });
 
-test.each([
+unixTest.each([
   ["edit", ["edit"], "create_empty_"],
   ["merge", ["merge"], "create_empty_"],
   ["merge-all with one outdated file per directory", ["merge-all"], "create_empty_"],
@@ -174,7 +190,7 @@ test.each([
   expect(chezmoi("status")).toMatchObject({ status: 0 });
 });
 
-test("merge-all stops before it saves two shared files to one path, and its advice works", () => {
+unixTest("merge-all stops before it saves two shared files to one path, and its advice works", () => {
   write(raw("new-a.lua"), "pulled\n");
   write(raw("new-b.lua"), "pulled\n");
   const result = chezmoi("merge-all");
@@ -188,7 +204,7 @@ test("merge-all stops before it saves two shared files to one path, and its advi
   expect(chezmoi("merge-all")).toMatchObject({ status: 0 });
 });
 
-test("merge-all merges ordinary files while a pulled shared file is not applied yet", () => {
+unixTest("merge-all merges ordinary files while a pulled shared file is not applied yet", () => {
   const ordinary = join(repo, "home/dot_ordinary");
   write(ordinary, "source\n");
   expect(chezmoi("apply")).toMatchObject({ status: 0 });
@@ -198,7 +214,7 @@ test("merge-all merges ordinary files while a pulled shared file is not applied 
   expect(read(ordinary)).toBe("saved by tool\n");
 });
 
-test("edit and merge still open ordinary files beside the shared ones", () => {
+unixTest("edit and merge still open ordinary files beside the shared ones", () => {
   const ordinary = join(repo, sourceDir, "mine.lua");
   write(ordinary, "mine\n");
   expect(chezmoi("apply")).toMatchObject({ status: 0 });
@@ -209,7 +225,7 @@ test("edit and merge still open ordinary files beside the shared ones", () => {
   }
 });
 
-test.each([
+unixTest.each([
   ["create_empty_", "home/.shared-configs/nvim"],
   ["init.lua", "home/.shared-configs/nvim/init.lua"],
   ["private_executable_init.lua", "home/.shared-configs/nvim/init.lua"],
@@ -220,15 +236,31 @@ test.each([
   const result = chezmoi("apply", "--force");
   expect(result.status).not.toBe(0);
   expect(result.output).toContain(`${join(repo, rawName)}\n`);
-  expect(result.output).toContain(`${windows ? "Remove-Item -LiteralPath" : "rm"} '${leftover}'\n`);
+  expect(result.output).toContain(`rm '${leftover}'\n`);
   expect(result.output).not.toContain("    at ");
   expect(read(leftover)).toBe("my text\n");
   rmSync(leftover);
   expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
 });
 
+unixTest("chezmoi before 2.68.0 stops before it can delete the source directory", () => {
+  const config = join(temp, "config/chezmoi.toml");
+  const original = read(config);
+  const sources = () => readdirSync(repo, { recursive: true }).map(String).sort();
+  const before = sources();
+  for (const version of ["2.50.0", "2.67.1"]) {
+    write(config, `${original}[data.chezmoi.version]\nversion = "${version}"\n`);
+    for (const args of [["destroy", "--force", target(".")], ["apply", "--force"], ["status"]]) {
+      const result = chezmoi(...args);
+      expect(result.output).toContain("chezmoi 2.68.0 or later is required on Linux and macOS");
+      expect(result.status).not.toBe(0);
+      expect(sources()).toEqual(before);
+    }
+  }
+});
+
 // chezmoi before 2.68.0 deleted the whole source directory here.
-test.each(["init.lua", "lua", "."])("destroy and forget on shared %s leave the source tree intact", (name) => {
+unixTest.each(["init.lua", "lua", "."])("destroy and forget on shared %s leave the source tree intact", (name) => {
   write(raw("lua/a.lua"), "a\n");
   write(join(repo, "home/untracked-draft"), "draft\n");
   expect(chezmoi("apply")).toMatchObject({ status: 0 });
@@ -241,7 +273,7 @@ test.each(["init.lua", "lua", "."])("destroy and forget on shared %s leave the s
   expect(read(target("lua/a.lua"))).toBe("a\n");
 });
 
-test("a shared file can move to an ordinary source with attributes", () => {
+unixTest("a shared file can move to an ordinary source with attributes", () => {
   rmSync(raw("other.lua"));
   write(join(repo, sourceDir, "executable_other.lua"), "ordinary\n");
   expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
@@ -249,14 +281,12 @@ test("a shared file can move to an ordinary source with attributes", () => {
   if (!windows) expect(statSync(target("other.lua")).mode & 0o111).not.toBe(0);
 });
 
-test("file names and bytes deploy unchanged", () => {
+unixTest("file names and bytes deploy unchanged", () => {
   const files: Record<string, Buffer> = {
     "blob.bin": Buffer.from([0, 255, 13, 10, 123, 123, 32, 10]),
     "crlf.txt": Buffer.from("a\r\nb\r\n"),
     "text.tmpl": Buffer.from("{{ not a template }}\n"),
-    "note.literal": Buffer.from("literal\n"),
-    "dot_a": Buffer.from("dot\n"),
-    "executable_b c#%é.sh": Buffer.from("spaces\n"),
+    "b c#%é.sh": Buffer.from("spaces\n"),
     "empty": Buffer.alloc(0),
   };
   for (const [name, content] of Object.entries(files)) write(raw(name), content);
@@ -265,4 +295,17 @@ test("file names and bytes deploy unchanged", () => {
     expect(readFileSync(target(name)).equals(content)).toBe(true);
     if (!windows) expect(statSync(target(name)).mode & 0o111).toBe(0);
   }
+});
+
+test.skipIf(!windows)("Windows deploys through include templates, as before", () => {
+  const files = { "crlf.txt": "a\r\nb\r\n", "lua/a b.lua": "nested\n", "text.tmpl": "{{ not a template }}\n", "executable_run.sh": "run\n" };
+  for (const [name, content] of Object.entries(files)) write(raw(name), content);
+  expect(chezmoi("apply")).toMatchObject({ status: 0 });
+  for (const [name, content] of Object.entries(files)) {
+    expect(read(join(repo, sourceDir, `${name}.tmpl`))).toBe(`{{- include ".shared-configs/nvim/${name}" -}}`);
+    expect(read(target(name.replace("executable_", "")))).toBe(content);
+  }
+  expect(existsSync(join(repo, "home/.shared-configs.json"))).toBe(false);
+  expect(existsSync(join(repo, "home/dot_config/nvim"))).toBe(false);
+  expect(chezmoi("managed", "--include=externals").output.split("\n").filter(line => !line.includes("INFO:")).join("")).toBe("");
 });

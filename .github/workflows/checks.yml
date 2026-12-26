@@ -39,7 +39,7 @@ jobs:
           version: v2.6.0
           args: --check --verify home/.shared-configs/nvim home/dot_config/wezterm
 
-  # chezmoi does not document the file URL form that the hook needs on Windows.
+  # macOS reads the shared files as externals. Windows keeps include templates and its older minimum.
   shared-configs:
     name: shared configs (${{ matrix.os }}, chezmoi ${{ matrix.chezmoi }})
     runs-on: ${{ matrix.os }}-latest
@@ -51,6 +51,10 @@ jobs:
             chezmoi: 2.68.0
             archive: chezmoi_2.68.0_darwin_arm64.tar.gz
             sha256: a3b7fa8ea918fba1cbda690ff6d382ea7ea781df74cc388ae68de092d34eaea1
+          - os: windows
+            chezmoi: 2.50.0
+            archive: chezmoi_2.50.0_windows_amd64.zip
+            sha256: 8fda4c50c5124d14c0ed4d190a229ba38622c2eea333b3cf6cbff37953e13317
           - os: windows
             chezmoi: 2.68.0
             archive: chezmoi_2.68.0_windows_amd64.zip
@@ -83,7 +87,7 @@ jobs:
             tar -xf ${{ matrix.archive }}
             echo "$PWD" >> "$GITHUB_PATH"
           fi
-      - run: bun test scripts/reconcile-chezmoi.test.ts scripts/reconcile-configs.test.ts
+      - run: bun test scripts/reconcile-chezmoi.test.ts scripts/reconcile-configs.test.ts scripts/shared-externals.test.ts
 
   neovim:
     runs-on: ubuntu-latest

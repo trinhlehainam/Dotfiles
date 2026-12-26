@@ -1,7 +1,12 @@
-# Generated file list and removal manifest are local build artifacts.
+# Generated wrappers, file list and removal manifest are local build artifacts.
 home/.shared-configs.json
 home/.chezmoiremove
 node_modules
+
+home/AppData/Local/nvim
+home/dot_config/nvim/**/*.tmpl
+home/AppData/Roaming/yazi
+home/dot_config/yazi/**/*.tmpl
 
 worktrees
 

@@ -1,1 +1,8 @@
+{{- if eq .chezmoi.os "windows" -}}
+{}
+{{- else if not (semverCompare ">=2.68.0-0" .chezmoi.version.version) -}}
+{{- /* Before 2.68.0, "chezmoi destroy" on a directory of externals deletes the source directory. */ -}}
+{{- fail "chezmoi 2.68.0 or later is required on Linux and macOS" -}}
+{{- else -}}
 {{ include ".shared-configs.json" }}
+{{- end -}}
