@@ -283,7 +283,7 @@ local has_active_client_in_buffer
 ---@param lenses lsp.CodeLens[]?
 ---@param on_done fun(resolved_lenses: lsp.CodeLens[])
 local function resolve_unused_reference_lenses(bufnr, client, state, seq, lenses, on_done)
-  local resolved_lenses = vim.deepcopy(lenses or {})
+  local resolved_lenses = lenses or {}
   if not client:supports_method(Methods.codeLens_resolve, bufnr) then
     on_done(resolved_lenses)
     return
@@ -301,6 +301,9 @@ local function resolve_unused_reference_lenses(bufnr, client, state, seq, lenses
     return
   end
 
+  -- Replies replace list entries. Keep the provider's list intact without
+  -- duplicating every range, command and opaque server payload.
+  resolved_lenses = vim.list_extend({}, resolved_lenses)
   for index, lens in ipairs(resolved_lenses) do
     if not lens.command then
       local settled = false

@@ -181,6 +181,26 @@ describe('LSP server setup', function()
     assert.equals('Disable', vim.lsp.config.lua_ls.settings.Lua.completion.callSnippet)
   end)
 
+  it('applies the PHP worktree exclusion only in the workspace that opts in', function()
+    local root = h.mktemp_root(base, 'parent')
+    local other = h.mktemp_root(base, 'other')
+    local example = vim.g.project_settings_test_repo_root .. '/doc/examples/php-worktrees.json'
+    assert.equals(1, vim.fn.filereadable(example), example)
+    h.write_file(
+      h.join(root, '.vscode', 'settings.json'),
+      table.concat(vim.fn.readfile(example), '\n')
+    )
+    use_servers({ intelephense = require('configs.lsp.php').servers.intelephense })
+    require('configs.plugins.nvim-lspconfig')
+
+    local _, received = start_client('intelephense', { root_dir = root })
+    local settings = received.settings.intelephense
+    assert.is_true(vim.tbl_contains(settings.files.exclude, 'worktrees/**'))
+    assert.is_true(settings.codeLens.references.enable)
+    local _, sibling = start_client('intelephense', { root_dir = other })
+    assert.is_nil((sibling.settings.intelephense.files or {}).exclude)
+  end)
+
   it('isolates direct clients across workspaces and server names', function()
     local a = h.mktemp_root(base, 'workspace-a')
     local b = h.mktemp_root(base, 'workspace-b')

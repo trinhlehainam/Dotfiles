@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { beforeAll, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const zsh = process.env.ZSH_TEST_BIN || Bun.which("zsh");
 const source = resolve(import.meta.dir, "../home");
+let completionDump: Uint8Array | undefined;
 
 /** Builds an isolated HOME with Zsh dotfiles, a stub-tool PATH, and shell helpers. */
 function fixture() {
@@ -12,6 +13,7 @@ function fixture() {
   const home = join(root, "home");
   const bin = join(root, "brew prefix/bin");
   mkdirSync(home);
+  if (completionDump) writeFileSync(join(home, ".zcompdump"), completionDump);
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(root, "tmp"));
   for (const name of ["zprofile", "zshrc", "zsh_aliases"]) {
@@ -54,6 +56,18 @@ function fixture() {
     close() { rmSync(root, { recursive: true, force: true }); },
   };
 }
+
+// Pay for one cold compinit per suite. Each test gets its own writable copy
+// and still runs the real compinit, including its completion-file checks.
+beforeAll(() => {
+  if (!zsh) return;
+  const f = fixture();
+  try {
+    expect(f.run("(( $+functions[compdef] ))").code).toBe(0);
+    const dump = join(f.home, ".zcompdump");
+    if (existsSync(dump)) completionDump = readFileSync(dump);
+  } finally { f.close(); }
+});
 
 test.skipIf(!zsh)("zsh starts with optional tools absent and uses Mac aliases", () => {
   const f = fixture();
@@ -207,9 +221,10 @@ test.skipIf(!zsh)("optional integrations use native zsh and Atuin retains insert
   } finally { f.close(); }
 });
 
-test.skipIf(!zsh)("WezTerm marker keeps direct and tmux escape sequences", () => {
+test.skipIf(!zsh)("WezTerm marker keeps direct and tmux escape sequences without a subprocess", () => {
   const f = fixture();
   try {
+    f.command("base64", 'echo "unexpected base64 process" >&2; exit 1');
     expect(f.run(":").output).toBe("\x1b]1337;SetUserVar=IS_TMUX=\x07");
     expect(f.run(":", false, { TMUX: "/tmp/test,1,0" }).output)
       .toBe("\x1bPtmux;\x1b\x1b]1337;SetUserVar=IS_TMUX=dHJ1ZQ==\x07\x1b\\");

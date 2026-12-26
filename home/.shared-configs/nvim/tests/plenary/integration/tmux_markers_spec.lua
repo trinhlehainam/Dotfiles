@@ -39,7 +39,14 @@ describe('tmux markers across client sessions', function()
     vim.fn.writefile(vim.split(section, '\n'), directory .. '/tmux.conf')
     local bashrc = table.concat(vim.fn.readfile(repo_home .. '/dot_bashrc'), '\n')
     local marker = assert(bashrc:match('(# WezTerm:.-)\neval "%$%(zoxide'))
-    vim.fn.writefile(vim.split(marker .. '\nPS1="marker-test> "', '\n'), directory .. '/bashrc')
+    local startup = table.concat({
+      'base64() { printf unexpected-base64; }',
+      'if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501 )); then PROMPT_COMMAND=(:); fi',
+      marker,
+      marker, -- Simulate reloading the prompt setup.
+      'PS1="marker-test> "',
+    }, '\n')
+    vim.fn.writefile(vim.split(startup, '\n'), directory .. '/bashrc')
 
     -- A detached running program never prints a Bash prompt when a client attaches.
     tmux('-f', directory .. '/tmux.conf', 'new-session', '-d', '-s', 'review', 'sleep 300')
@@ -93,6 +100,8 @@ describe('tmux markers across client sessions', function()
     tmux('detach-client')
     wait_for('marker-test> ')
     assert.is_truthy(output:find('\027]1337;SetUserVar=IS_TMUX=\007', 1, true))
+    local _, prompts = output:gsub('SetUserVar=IS_TMUX=\007', '')
+    assert.equals(1, prompts)
 
     attach()
     output = ''

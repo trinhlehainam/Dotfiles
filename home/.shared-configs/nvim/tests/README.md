@@ -1,6 +1,16 @@
 # Neovim checks
 
-From `home/.shared-configs/nvim` in a full repository checkout, run `make test-ci` for the Neovim specs and both terminal integrations. It needs a POSIX shell, Neovim 0.12 or later, Git, GNU Make, Bash, tmux and network access to stage the pinned plugins in a temporary directory. CI targets Neovim 0.12.7 and 0.13.0. Your interactive Neovim uses its own `lazy-lock.json`. [Test plugin revisions](plugins.lock)
+From `home/.shared-configs/nvim` in a full repository checkout, run `make test-ci` for the Neovim specs and both terminal integrations. It needs a POSIX shell, Neovim 0.12 or later, Git, GNU Make, Bash and tmux. Staging uncached plugins also needs network access. CI targets Neovim 0.12.7 and 0.13.0. Your interactive Neovim uses its own `lazy-lock.json`. [Test plugin revisions](plugins.lock)
+
+For repeated runs, set `NVIM_TEST_PLUGIN_CACHE` to a dedicated local directory you trust.
+The first run saves a bare Git repository for each pinned commit. Later runs can work
+offline while all pins are cached. Every run still checks out fresh files in a temporary
+directory. An absent or unusable entry falls back to GitHub. Delete stale or broken
+entries to reclaim space or repopulate them. Leave the variable unset for a fresh fetch.
+
+```sh
+NVIM_TEST_PLUGIN_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dotfiles/nvim-test-plugins" make test-ci
+```
 
 With existing plugin checkouts, run these targets from the Neovim directory.
 
@@ -27,6 +37,12 @@ NVIM_TEST_DATA_DIR=/scratch/data/nvim \
 The check copies the data and lock to a temporary directory. It redirects absolute links into the copy and rejects broken links or links outside the supplied data directory. It starts the full config in a fixture vault, checks that the plugin revisions match the lock, loads the remaining enabled plugins and reports load coverage, skipped conditions and warnings.
 
 Source and setup errors and error-level notifications fail the check. It collects callbacks for one second after loading, then reports results before shutdown. Shutdown, later callbacks, interactive UI, normal lazy-load triggers, VS Code and filetype- or project-specific actions need separate checks. Run `make test-ci` separately for the pinned suite.
+
+## Short feedback during development
+
+While editing, use `make test-nvim SPEC=tests/plenary/spec/project_detection_spec.lua` with the relevant spec and installed plugins. For a full check, `make test-ci-summary` runs the same pinned suite as `make test-ci`. It prints the log path before starting, then a pass summary or up to 30 lines from the first failing spec. For setup failures it shows the end of the log. The complete log stays in `TMPDIR` (default `/tmp`) so you can inspect warnings or share the result without rerunning the suite.
+
+For a change that needs both Neovim versions, run them one at a time on a memory-constrained host. Run startup benchmarks separately from the suite and other CPU-heavy tasks.
 
 ## Compatibility pins
 
