@@ -221,9 +221,10 @@ test.skipIf(!zsh)("optional integrations use native zsh and Atuin retains insert
   } finally { f.close(); }
 });
 
-test.skipIf(!zsh)("WezTerm marker keeps direct and tmux escape sequences", () => {
+test.skipIf(!zsh)("WezTerm marker keeps direct and tmux escape sequences without a subprocess", () => {
   const f = fixture();
   try {
+    f.command("base64", 'echo "unexpected base64 process" >&2; exit 1');
     expect(f.run(":").output).toBe("\x1b]1337;SetUserVar=IS_TMUX=\x07");
     expect(f.run(":", false, { TMUX: "/tmp/test,1,0" }).output)
       .toBe("\x1bPtmux;\x1b\x1b]1337;SetUserVar=IS_TMUX=dHJ1ZQ==\x07\x1b\\");

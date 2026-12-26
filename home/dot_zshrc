@@ -137,20 +137,14 @@ fi
 
 # Preserve WezTerm's tmux marker, including remote/nested shells.
 # https://wezterm.org/recipes/passing-data.html
-function __wezterm_set_user_var {
-  (( $+commands[base64] )) || return 0
-  local encoded
-  encoded=$(printf '%s' "$2" | command 'base64')
-  encoded=${encoded//$'\n'/}
+# The only nonempty value is "true", encoded as dHJ1ZQ== in dot_tmux.conf.
+function __wezterm_update_tmux {
   if [[ -z ${TMUX:-} ]]; then
-    printf '\033]1337;SetUserVar=%s=%s\007' "$1" "$encoded"
+    printf '\033]1337;SetUserVar=IS_TMUX=\007'
   else
-    printf '\033Ptmux;\033\033]1337;SetUserVar=%s=%s\007\033\\' "$1" "$encoded"
+    printf '\033Ptmux;\033\033]1337;SetUserVar=IS_TMUX=dHJ1ZQ==\007\033\\'
   fi
   return 0
-}
-function __wezterm_update_tmux {
-  __wezterm_set_user_var IS_TMUX "${TMUX:+true}"
 }
 __wezterm_update_tmux
 add-zsh-hook precmd __wezterm_update_tmux
