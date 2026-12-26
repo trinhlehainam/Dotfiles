@@ -1,5 +1,5 @@
 export type PlatformTarget = {
-  /** chezmoi source-state directory, relative to `sourceStateRoot` (e.g. `"dot_config/nvim"`). */
+  /** chezmoi source-state directory for the generated copies, relative to `sourceStateRoot` (e.g. `"dot_config/nvim"`). */
   wrapperRoot: string;
   /** relative target path, POSIX-style (e.g. `".config/nvim"`). */
   targetPrefix: string;

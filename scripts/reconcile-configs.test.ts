@@ -4,12 +4,14 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  copyNameFor,
   reconcileAllTools,
   reconcileTool,
   resolveBasePaths,
   resolveLogMode,
   resolvePathOverrides,
   runCli,
+  targetNameFor,
   tokenizeShellWords,
   type LogMode,
   type PlatformKind,
@@ -123,12 +125,20 @@ function wrapperTemplate(toolSource: string, relativePath: string): string {
   return `{{- include "${path.posix.join(toolSource, relativePath)}" -}}`;
 }
 
+function unixCopyPath(workspace: TestWorkspace, relativePath: string): string {
+  return path.join(workspace.unixWrapperRoot, relativePath);
+}
+
+function windowsCopyPath(workspace: TestWorkspace, relativePath: string): string {
+  return path.join(workspace.windowsWrapperRoot, relativePath);
+}
+
 function unixWrapperPath(workspace: TestWorkspace, relativePath: string): string {
-  return path.join(workspace.unixWrapperRoot, relativePath) + ".tmpl";
+  return unixCopyPath(workspace, relativePath) + ".tmpl";
 }
 
 function windowsWrapperPath(workspace: TestWorkspace, relativePath: string): string {
-  return path.join(workspace.windowsWrapperRoot, relativePath) + ".tmpl";
+  return windowsCopyPath(workspace, relativePath) + ".tmpl";
 }
 
 async function seedWrappers(
@@ -321,7 +331,7 @@ describe("resolveBasePaths", () => {
 });
 
 describe("reconcileTool (nvim)", () => {
-  test("generates wrappers for visible raw files and ignores dotfile basenames", async () => {
+  test("generates copies for visible raw files and ignores dotfile basenames", async () => {
     const workspace = await createWorkspace(nvimTool);
 
     await writeFile(path.join(workspace.rawRoot, "init.lua"), "print('init')\n");
@@ -346,19 +356,19 @@ describe("reconcileTool (nvim)", () => {
       toolName: "nvim",
     });
 
-    expect(await readFile(unixWrapperPath(workspace, "init.lua"))).toBe(
-      wrapperTemplate(nvimTool.source, "init.lua"),
+    expect(await readFile(unixCopyPath(workspace, "init.lua"))).toBe(
+      await readFile(path.join(workspace.rawRoot, "init.lua")),
     );
-    expect(await readFile(unixWrapperPath(workspace, "lua/core/options.lua"))).toBe(
-      wrapperTemplate(nvimTool.source, "lua/core/options.lua"),
+    expect(await readFile(unixCopyPath(workspace, "lua/core/options.lua"))).toBe(
+      await readFile(path.join(workspace.rawRoot, "lua/core/options.lua")),
     );
-    expect(await readFile(unixWrapperPath(workspace, ".private/visible.lua"))).toBe(
-      wrapperTemplate(nvimTool.source, ".private/visible.lua"),
+    expect(await readFile(unixCopyPath(workspace, ".private/visible.lua"))).toBe(
+      await readFile(path.join(workspace.rawRoot, ".private/visible.lua")),
     );
-    expect(await readFile(windowsWrapperPath(workspace, "init.lua"))).toBe(
-      wrapperTemplate(nvimTool.source, "init.lua"),
+    expect(await readFile(windowsCopyPath(workspace, "init.lua"))).toBe(
+      await readFile(path.join(workspace.rawRoot, "init.lua")),
     );
-    expect(await exists(unixWrapperPath(workspace, ".ignored.lua"))).toBe(false);
+    expect(await exists(unixCopyPath(workspace, ".ignored.lua"))).toBe(false);
 
     const stdout = workspace.stdout.join("");
     expect(stdout).toContain("VERBOSE: [reconcile-configs/nvim] Scanned 3 raw nvim file(s)");
@@ -415,41 +425,13 @@ describe("reconcileTool (nvim)", () => {
     );
   });
 
-  test("repairs wrapper content without counting the file as added or removed", async () => {
-    const workspace = await createWorkspace(nvimTool);
-
-    await writeFile(path.join(workspace.rawRoot, "init.lua"), "print('init')\n");
-    await seedWrappers(workspace, nvimTool, "init.lua", "wrong wrapper\n");
-
-    const summary = await reconcileTool(nvimTool, makeRunOptions(workspace));
-
-    expect(summary).toEqual({
-      raw: 1,
-      added: 0,
-      removed: 0,
-      host: "unix",
-      targetRoot: path.join(workspace.hostHome, ".config", "nvim"),
-      toolName: "nvim",
-    });
-    expect(await readFile(unixWrapperPath(workspace, "init.lua"))).toBe(
-      wrapperTemplate(nvimTool.source, "init.lua"),
-    );
-    expect(await readFile(windowsWrapperPath(workspace, "init.lua"))).toBe(
-      wrapperTemplate(nvimTool.source, "init.lua"),
-    );
-    expect(workspace.stdout).toHaveLength(1);
-    expect(workspace.stdout[0]).toContain(
-      `INFO: [reconcile-configs/nvim] tool=nvim raw=1 added=0 removed=0 host=unix target_root=${path.join(workspace.hostHome, ".config", "nvim")}`,
-    );
-  });
-
   test("is idempotent on the second run and does not rewrite unchanged files", async () => {
     const workspace = await createWorkspace(nvimTool);
 
     await writeFile(path.join(workspace.rawRoot, "init.lua"), "print('init')\n");
 
     const firstSummary = await reconcileTool(nvimTool, makeRunOptions(workspace));
-    const wrapperPath = unixWrapperPath(workspace, "init.lua");
+    const wrapperPath = unixCopyPath(workspace, "init.lua");
     const manifestPath = workspace.removeManifestPath;
     const wrapperStatBefore = await fs.stat(wrapperPath);
     const manifestStatBefore = await fs.stat(manifestPath);
@@ -569,6 +551,240 @@ describe("reconcileTool (nvim)", () => {
   });
 });
 
+/** Every path under `rootDir` with its modification time, to prove that a run wrote nothing. */
+async function snapshot(rootDir: string): Promise<Record<string, number>> {
+  const entries = await fs.readdir(rootDir, { recursive: true });
+  return Object.fromEntries(
+    await Promise.all(
+      [".", ...entries.sort()].map(async (entry) => [
+        entry,
+        (await fs.lstat(path.join(rootDir, entry))).mtimeMs,
+      ]),
+    ),
+  );
+}
+
+describe("generated copies", () => {
+  async function generated(files: Record<string, string>): Promise<TestWorkspace> {
+    const workspace = await createWorkspace(nvimTool);
+    for (const [name, content] of Object.entries(files)) {
+      await writeFile(path.join(workspace.rawRoot, name), content);
+    }
+    await reconcileTool(nvimTool, makeRunOptions(workspace));
+    return workspace;
+  }
+
+  const run = (workspace: TestWorkspace) => reconcileTool(nvimTool, makeRunOptions(workspace));
+
+  test("a run with nothing to do writes nothing", async () => {
+    const workspace = await generated({ "init.lua": "1\n", "lua/a.lua": "2\n" });
+    const before = await snapshot(workspace.sourceStateRoot);
+    await sleep(25);
+    await run(workspace);
+    expect(await snapshot(workspace.sourceStateRoot)).toEqual(before);
+  });
+
+  test("raw edits reach both copies, including edits that return to earlier content", async () => {
+    const workspace = await generated({ "init.lua": "1\n" });
+    for (const content of ["2\n", "1\n", ""]) {
+      await writeFile(path.join(workspace.rawRoot, "init.lua"), content);
+      expect(await run(workspace)).toMatchObject({ added: 0, removed: 0 });
+      expect(await readFile(unixCopyPath(workspace, "init.lua"))).toBe(content);
+      expect(await readFile(windowsCopyPath(workspace, "init.lua"))).toBe(content);
+    }
+  });
+
+  test.each([
+    ["the raw file is unchanged", "1\n"],
+    ["the raw file changed too", "raw edit\n"],
+    ["the raw file is gone", null],
+  ])("an edited copy stops the run before any write when %s", async (_, rawContent) => {
+    const workspace = await generated({ "init.lua": "1\n", "other.lua": "1\n" });
+    const raw = path.join(workspace.rawRoot, "init.lua");
+    await writeFile(unixCopyPath(workspace, "init.lua"), "copy edit\n");
+    await writeFile(path.join(workspace.rawRoot, "other.lua"), "2\n");
+    await (rawContent === null ? fs.rm(raw) : writeFile(raw, rawContent));
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const error: Error = await run(workspace).then(
+        () => { throw new Error("expected a conflict"); },
+        (reason) => reason,
+      );
+      expect(error.message).toContain("home/dot_config/nvim/init.lua was edited");
+      expect(error.message).toContain("raw file: home/.shared-configs/nvim/init.lua");
+      expect(error.message).not.toContain("other.lua");
+    }
+    expect(await readFile(unixCopyPath(workspace, "init.lua"))).toBe("copy edit\n");
+    expect(await readFile(unixCopyPath(workspace, "other.lua"))).toBe("1\n");
+
+    // Discard: delete the copy.
+    await fs.rm(unixCopyPath(workspace, "init.lua"));
+    await run(workspace);
+    expect(await exists(unixCopyPath(workspace, "init.lua"))).toBe(rawContent !== null);
+    expect(await readFile(unixCopyPath(workspace, "other.lua"))).toBe("2\n");
+  });
+
+  test("moving an edit into the raw file clears the stop, and later raw edits still work", async () => {
+    const workspace = await generated({ "init.lua": "1\n" });
+    const raw = path.join(workspace.rawRoot, "init.lua");
+    await writeFile(unixCopyPath(workspace, "init.lua"), "edit\n");
+    await fs.copyFile(unixCopyPath(workspace, "init.lua"), raw);
+    await run(workspace);
+    expect(await readFile(windowsCopyPath(workspace, "init.lua"))).toBe("edit\n");
+    await writeFile(raw, "later\n");
+    await run(workspace);
+    expect(await readFile(unixCopyPath(workspace, "init.lua"))).toBe("later\n");
+  });
+
+  test("replaces earlier include wrappers and removes those whose raw file is gone", async () => {
+    const workspace = await createWorkspace(nvimTool);
+    await writeFile(path.join(workspace.rawRoot, "init.lua"), "1\n");
+    await writeFile(path.join(workspace.rawRoot, "x.tmpl"), "{{ literal }}\n");
+    for (const name of ["init.lua", "x.tmpl", "plugin/old.lua"]) {
+      await seedWrappers(workspace, nvimTool, name);
+    }
+    expect(await run(workspace)).toMatchObject({ added: 0, raw: 2, removed: 1 });
+    const files = (await fs.readdir(workspace.unixWrapperRoot, { recursive: true })).sort();
+    expect(files).toEqual(["init.lua", "x.tmpl.literal"]);
+    expect(await readFile(workspace.removeManifestPath)).toBe(".config/nvim/plugin/old.lua\n");
+  });
+
+  test("recovers after an older commit regenerated include wrappers beside the copies", async () => {
+    const workspace = await generated({ "init.lua": "1\n" });
+    await seedWrappers(workspace, nvimTool, "init.lua");
+    await writeFile(path.join(workspace.rawRoot, "init.lua"), "2\n");
+    await run(workspace);
+    expect(await exists(unixWrapperPath(workspace, "init.lua"))).toBe(false);
+    expect(await readFile(unixCopyPath(workspace, "init.lua"))).toBe("2\n");
+  });
+
+  test("keeps an include wrapper that was edited", async () => {
+    const workspace = await createWorkspace(nvimTool);
+    await writeFile(path.join(workspace.rawRoot, "init.lua"), "1\n");
+    await seedWrappers(workspace, nvimTool, "init.lua", "my edit\n");
+    expect(run(workspace)).rejects.toThrow("init.lua.tmpl was not generated");
+    expect(await readFile(unixWrapperPath(workspace, "init.lua"))).toBe("my edit\n");
+  });
+
+  test("leaves unrelated files alone but stops on a second source for the same target", async () => {
+    const workspace = await generated({ "tool.sh": "1\n" });
+    await writeFile(unixCopyPath(workspace, "mine.lua"), "mine\n");
+    await run(workspace);
+    expect(await readFile(unixCopyPath(workspace, "mine.lua"))).toBe("mine\n");
+
+    // `chezmoi re-add` renames the source after `chmod +x` on the target.
+    await fs.rename(unixCopyPath(workspace, "tool.sh"), unixCopyPath(workspace, "executable_tool.sh"));
+    expect(run(workspace)).rejects.toThrow("executable_tool.sh was not generated");
+  });
+
+  test("renaming a raw file to add an attribute does not remove its target", async () => {
+    const workspace = await generated({ "tool.sh": "1\n" });
+    await fs.rename(
+      path.join(workspace.rawRoot, "tool.sh"),
+      path.join(workspace.rawRoot, "executable_tool.sh"),
+    );
+    await run(workspace);
+    expect(await exists(unixCopyPath(workspace, "tool.sh"))).toBe(false);
+    expect(await readFile(workspace.removeManifestPath)).toBe("");
+  });
+
+  test("rejects raw files that deploy to the same target", async () => {
+    const workspace = await createWorkspace(nvimTool);
+    await writeFile(path.join(workspace.rawRoot, "a"), "1\n");
+    await writeFile(path.join(workspace.rawRoot, "executable_a"), "2\n");
+    expect(run(workspace)).rejects.toThrow("deploys to the same target as home/.shared-configs/nvim/a");
+  });
+
+  test("copies binary and CRLF content byte for byte", async () => {
+    const workspace = await createWorkspace(nvimTool);
+    const data = Buffer.from([0, 255, 254, 13, 10, 13, 10, 0xef, 0xbb, 0xbf]);
+    await fs.writeFile(path.join(workspace.rawRoot, "blob"), data);
+    await run(workspace);
+    expect((await fs.readFile(unixCopyPath(workspace, "blob"))).equals(data)).toBe(true);
+  });
+
+  test("keeps the hard link that `chezmoi edit` opens", async () => {
+    const workspace = await generated({ "init.lua": "1\n" });
+    const link = path.join(workspace.repoRoot, "edit-link");
+    await fs.link(unixCopyPath(workspace, "init.lua"), link);
+    await writeFile(path.join(workspace.rawRoot, "init.lua"), "2\n");
+    await run(workspace);
+    await fs.writeFile(link, "typed in the editor\n");
+    expect(run(workspace)).rejects.toThrow("init.lua was edited");
+  });
+
+  test("removes the deployed file when the raw file and its copy are both gone", async () => {
+    const workspace = await generated({ "init.lua": "1\n", "old.lua": "1\n" });
+    await fs.rm(path.join(workspace.rawRoot, "old.lua"));
+    await fs.rm(unixCopyPath(workspace, "old.lua"));
+    await run(workspace);
+    expect(await readFile(workspace.removeManifestPath)).toBe(".config/nvim/old.lua\n");
+  });
+
+  test("without a readable record, adopts matching copies and stops on the others", async () => {
+    const workspace = await generated({ "init.lua": "1\n" });
+    const state = path.join(workspace.sourceStateRoot, ".reconcile", "state.json");
+    await writeFile(state, "{ truncated");
+    await run(workspace);
+    await writeFile(state, "");
+    await writeFile(path.join(workspace.rawRoot, "init.lua"), "2\n");
+    expect(run(workspace)).rejects.toThrow("init.lua was edited");
+  });
+
+  test("concurrent and killed runs converge without a false stop", async () => {
+    const workspace = await generated({});
+    const script = path.join(workspace.repoRoot, "run.ts");
+    await writeFile(
+      script,
+      `import { reconcileTool } from ${JSON.stringify(path.join(import.meta.dir, "reconcile-configs.ts"))};
+       await reconcileTool(${JSON.stringify(nvimTool)}, ${JSON.stringify({
+         hostHome: workspace.hostHome, hostKind: "unix", logMode: "info", repoRoot: workspace.repoRoot,
+       })});`,
+    );
+    const spawn = () => Bun.spawn([process.execPath, "run", script], { stdout: "ignore", stderr: "pipe" });
+
+    for (let round = 0; round < 6; round += 1) {
+      for (let index = 0; index < 150; index += 1) {
+        await writeFile(path.join(workspace.rawRoot, `d${index % 7}`, `${index}.lua`), `${round}\n`);
+      }
+      const victim = spawn();
+      await sleep(30 + round * 12);
+      victim.kill("SIGKILL");
+      const runs = [spawn(), spawn(), spawn()];
+      const errors = await Promise.all(runs.map((child) => new Response(child.stderr).text()));
+      expect(errors).toEqual(["", "", ""]);
+      expect(await Promise.all(runs.map((child) => child.exited))).toEqual([0, 0, 0]);
+      for (let index = 0; index < 150; index += 1) {
+        const copy = path.join(`d${index % 7}`, `${index}.lua`);
+        expect(await readFile(unixCopyPath(workspace, copy))).toBe(`${round}\n`);
+      }
+    }
+  }, 30_000);
+});
+
+describe("chezmoi source names", () => {
+  test("only names ending in .tmpl need protection from template parsing", () => {
+    expect(["a.lua", "a.tmpl", "a.literal", "a.tmpl.literal"].map(copyNameFor)).toEqual([
+      "a.lua", "a.tmpl.literal", "a.literal", "a.tmpl.literal",
+    ]);
+  });
+
+  test.each([
+    ["a.lua", "a.lua"],
+    ["dot_a", ".a"],
+    ["private_dot_b/executable_c.sh", ".b/c.sh"],
+    ["private_readonly_empty_executable_dot_a", ".a"],
+    ["literal_dot_a", "dot_a"],
+    ["a.tmpl.literal", "a.tmpl"],
+    ["a.literal", "a"],
+    ["a.literal.tmpl", "a"],
+    ["run_once_before_a.sh", "a.sh"],
+    ["dot_dot_a", ".dot_a"],
+  ])("%s targets %s", (source, target) => {
+    expect(targetNameFor(source)).toBe(target);
+  });
+});
+
 describe("reconcileAllTools", () => {
   const extraTool: ToolConfig = {
     name: "extra",
@@ -632,17 +848,17 @@ describe("reconcileAllTools", () => {
       toolName: "extra",
     });
 
-    // Verify wrappers exist for both tools
+    // Verify copies exist for both tools
     expect(
       await readFile(
-        path.join(sourceStateRoot, "dot_config", "nvim", "init.lua.tmpl"),
+        path.join(sourceStateRoot, "dot_config", "nvim", "init.lua"),
       ),
-    ).toBe(wrapperTemplate(nvimTool.source, "init.lua"));
+    ).toBe("print('nvim')\n");
     expect(
       await readFile(
-        path.join(sourceStateRoot, "dot_config", "extra", "config.toml.tmpl"),
+        path.join(sourceStateRoot, "dot_config", "extra", "config.toml"),
       ),
-    ).toBe(wrapperTemplate(extraTool.source, "config.toml"));
+    ).toBe("key = 'value'\n");
   });
 
   test("handles empty tool list safely", async () => {
@@ -712,7 +928,7 @@ describe("reconcileAllTools", () => {
     expect(manifest).toContain(".config/extra/old.toml");
   });
 
-  test("tool with empty raw tree produces zero wrappers", async () => {
+  test("tool with empty raw tree produces zero copies", async () => {
     const repoRoot = await fs.mkdtemp(path.join(os.tmpdir(), "reconcile-empty-raw-test-"));
     tempDirs.push(repoRoot);
 

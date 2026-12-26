@@ -1,4 +1,4 @@
-# Generated wrappers and removal manifest are local build artifacts.
+# Generated copies and removal manifest are local build artifacts.
 home/.chezmoiremove
 node_modules
 

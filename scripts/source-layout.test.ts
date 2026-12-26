@@ -24,13 +24,13 @@ test("the deployment registry covers the shared tools and points to existing sou
   expect(missing).toEqual([]);
 });
 
-test("the Git index contains sources, never generated wrappers or the removal manifest", () => {
+test("the Git index contains sources, never generated copies or the removal manifest", () => {
   const generated = [...wrapperRoots, posix.join(source, ".chezmoiremove")];
   const files = execFileSync("git", ["ls-files", "-z", "--", ...generated], { cwd });
   expect(files.toString().split("\0").filter(Boolean)).toEqual([]);
 });
 
-test("Git ignores generated wrappers and chezmoi deploys only the intended platform's files", () => {
+test("Git ignores generated copies and chezmoi deploys only the intended platform's files", () => {
   const temp = mkdtempSync(join(tmpdir(), "shared-tool-layout-"));
   const repo = join(temp, "repo");
   const dest = join(temp, "dest");
@@ -44,14 +44,14 @@ test("Git ignores generated wrappers and chezmoi deploys only the intended platf
     copyFileSync(join(sourceRoot, ".chezmoiignore"), join(repo, source, ".chezmoiignore"));
     execFileSync("git", ["init", "--quiet", "--template=", repo]);
 
-    const wrappers = wrapperRoots.map(root => posix.join(root, probe + ".tmpl"));
-    for (const wrapper of wrappers) {
-      const file = join(repo, wrapper);
+    const copies = wrapperRoots.map(root => posix.join(root, probe));
+    for (const copy of copies) {
+      const file = join(repo, copy);
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, "shared content\n");
     }
     const visible = execFileSync("git", [
-      "ls-files", "--others", "--exclude-per-directory=.gitignore", "--", ...wrappers,
+      "ls-files", "--others", "--exclude-per-directory=.gitignore", "--", ...copies,
     ], { cwd: repo, encoding: "utf8" });
     expect(visible).toBe("");
 
