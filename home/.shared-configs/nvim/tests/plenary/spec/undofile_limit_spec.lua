@@ -99,7 +99,7 @@ describe('Undo files for huge files', function()
     assert.is_true(vim.go.undofile)
   end)
 
-  it('follows the size of the file on :edit!', function()
+  it('excludes a file that grew before :edit!, until it is reopened', function()
     local file = write('log.txt', { 'one' })
     edit(file)
     write('log.txt', { huge })
@@ -107,10 +107,13 @@ describe('Undo files for huge files', function()
     assert.is_false(vim.bo.undofile)
     write('log.txt', { 'one' })
     vim.cmd('silent edit!')
+    assert.is_false(vim.bo.undofile)
+    vim.cmd.bdelete()
+    edit(file)
     assert.is_true(vim.bo.undofile)
   end)
 
-  it('leaves the old undo file intact when a small file grows, then resumes', function()
+  it('leaves the old undo file intact when a small file grows', function()
     local file, undofile = with_history('grows.txt')
     local before = read_bytes(undofile)
     edit(file)
@@ -118,11 +121,6 @@ describe('Undo files for huge files', function()
     save()
     assert.is_false(vim.bo.undofile)
     assert.is_true(before == read_bytes(undofile))
-
-    vim.api.nvim_buf_set_lines(0, 1, 2, false, {})
-    save()
-    assert.is_true(vim.bo.undofile)
-    assert.is_false(before == read_bytes(undofile))
   end)
 
   it('does not load history into a file that grew outside Neovim', function()
@@ -165,6 +163,60 @@ describe('Undo files for huge files', function()
     save()
     vim.cmd('silent edit!')
     assert.is_false(vim.bo.undofile)
+  end)
+
+  it('respects noundofile set after a file was excluded', function()
+    local commands = {
+      'setlocal noundofile',
+      'set noundofile',
+      -- OptionSet does not fire for these.
+      'noautocmd setlocal noundofile',
+    }
+    for _, command in ipairs(commands) do
+      local file = write('excluded.txt', { 'one', huge })
+      edit(file)
+      vim.cmd(command)
+      vim.api.nvim_buf_set_lines(0, 1, 2, false, {})
+      save()
+      assert.is_false(vim.bo.undofile, command)
+      assert.equals(0, vim.fn.filereadable(vim.fn.undofile(file)), command)
+      vim.cmd('silent edit!')
+      assert.is_false(vim.bo.undofile, command)
+      vim.cmd.bwipeout()
+      vim.go.undofile = true
+    end
+  end)
+
+  it('respects undofile turned on for an excluded file', function()
+    local file = write('huge.txt', { huge })
+    edit(file)
+    vim.cmd('setlocal undofile')
+    vim.api.nvim_buf_set_lines(0, 0, 0, false, { 'added' })
+    save()
+    assert.is_true(vim.bo.undofile)
+    assert.equals(1, vim.fn.filereadable(vim.fn.undofile(file)))
+  end)
+
+  it('restores undodir and reports the error when the option cannot be changed', function()
+    local buf = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buf, write('huge.txt', { huge }))
+    local autocmd = vim.api.nvim_get_autocmds({ group = group, event = 'BufReadPre' })[1]
+    local bo = vim.bo
+    vim.bo = setmetatable({}, {
+      __index = function()
+        return setmetatable({}, {
+          __index = { undofile = true },
+          __newindex = function()
+            error('option failure')
+          end,
+        })
+      end,
+    })
+    local ok, err = pcall(autocmd.callback, { buf = buf, match = path('huge.txt') })
+    vim.bo = bo
+    assert.is_false(ok)
+    assert.is_truthy(tostring(err):find('option failure', 1, true))
+    assert.equals(path('undo'), vim.go.undodir)
   end)
 
   it('measures the target of a symlink', function()

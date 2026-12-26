@@ -32,21 +32,23 @@ vim.o.undofile = true
 local undofile_max_bytes = 10 * 1024 * 1024
 
 local function limit_undofile(buf, bytes)
-  local exclude = bytes > undofile_max_bytes
-  if exclude == (vim.b[buf].undofile_excluded or false) then
+  -- Turn it off at most once per buffer and never back on, so later user choices stand.
+  -- A smaller file gets persistent undo again when it is closed and reopened.
+  if bytes <= undofile_max_bytes or vim.b[buf].undofile_excluded or not vim.bo[buf].undofile then
     return
   end
-  -- Keep a local 'noundofile' that was not set here.
-  if exclude and not vim.bo[buf].undofile then
-    return
-  end
-  vim.b[buf].undofile_excluded = exclude
   -- Changing the option, even to off, loads an undo file that matches the current text.
   -- Before a read that text is empty, so undo could later damage the file's content.
   local undodir = vim.go.undodir
   vim.go.undodir = ''
-  vim.bo[buf].undofile = not exclude
+  local ok, err = pcall(function()
+    vim.bo[buf].undofile = false
+  end)
   vim.go.undodir = undodir
+  if not ok then
+    error(err, 0)
+  end
+  vim.b[buf].undofile_excluded = true
 end
 
 local undofile_group = vim.api.nvim_create_augroup('dotfiles-undofile-limit', { clear = true })
@@ -56,7 +58,7 @@ vim.api.nvim_create_autocmd('BufReadPre', {
     limit_undofile(args.buf, math.max(vim.fn.getfsize(args.match), 0))
   end,
 })
--- The text may have grown or shrunk since it was read.
+-- The text may have grown since it was read.
 vim.api.nvim_create_autocmd('BufWritePre', {
   group = undofile_group,
   callback = function(args)
