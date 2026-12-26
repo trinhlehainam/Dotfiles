@@ -17,6 +17,8 @@ local STUBS = {
   -- Reads stdin and writes stdout, like CSharpier and blade-formatter.
   gated_stdin = 'text=$(cat)\n' .. GATED .. 'printf "%s\\n" "$text" | sed s/raw/done/',
   fast = 'sed s/raw/done/',
+  -- Exceeds the usual limit for formatting before the write.
+  slow = 'sleep 0.7; sed s/raw/done/',
   failing = 'cat >/dev/null; echo broken >&2; exit 1',
   empty = 'cat >/dev/null',
   -- Prints a complete line and then hangs, as a formatter killed halfway would.
@@ -424,6 +426,19 @@ describe('format on save', function()
     assert.equals(1, #writes)
   end)
 
+  it('formats before the write when the project asks for it', function()
+    h.write_json(join(root, '.nvim', 'tooling.json'), {
+      defaults = { format_on_save = 'before' },
+    })
+    conform.formatters_by_ft.php = { 'slow' }
+    local bufnr, path = edit('a.php')
+    save()
+    assert.equals('done', read(path))
+    settle(bufnr)
+    assert.equals(1, #writes)
+    assert.same({}, messages)
+  end)
+
   it('follows the project policy that turns formatting off', function()
     h.write_json(join(root, '.nvim', 'tooling.json'), {
       filetypes = { php = { format_on_save = false } },
@@ -470,6 +485,115 @@ describe('format on save', function()
     settle(bufnr)
     assert.equals('raw', read(path))
     assert.same({ 'raw' }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+  end)
+
+  it('stops and reports a formatter that hangs', function()
+    -- Shorten the limit so that the test does not wait for the real one.
+    local defer_fn = vim.defer_fn
+    vim.defer_fn = function(callback)
+      return defer_fn(callback, 200)
+    end
+    conform.formatters_by_ft.blade = { 'hanging', 'hanging' }
+    local bufnr, path = edit('a.blade.php', { 'raw', 'raw' })
+    vim.bo[bufnr].filetype = 'blade'
+    save()
+    wait_for_run()
+    local pid = vim.b[bufnr].conform_pid
+    wait_until('formatter still runs', function()
+      return vim.uv.kill(pid, 0) ~= 0
+    end)
+    vim.defer_fn = defer_fn
+    assert.equals('raw\nraw', read(path))
+    assert.same({ 'raw', 'raw' }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+    assert.equals(1, #messages)
+    assert.matches('too long', messages[1], 1, true)
+  end)
+
+  it('formats a buffer again after the second write failed', function()
+    conform.formatters_by_ft.php = { 'fast' }
+    local bufnr, path = edit('a.php')
+    save()
+    vim.bo[bufnr].readonly = true
+    -- Conform's error reaches the test through vim.wait.
+    pcall(settle, bufnr)
+    pcall(vim.wait, 100)
+    assert.equals('raw', read(path))
+    vim.bo[bufnr].readonly = false
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'raw again' })
+    save()
+    wait_until('file was not formatted', function()
+      return read(path) == 'done again'
+    end)
+  end)
+
+  describe('with a Conform that lacks a detail the background path needs', function()
+    local runner = require('conform.runner')
+    local format_async = runner.format_async
+    local exec_autocmds = vim.api.nvim_exec_autocmds
+
+    after_each(function()
+      runner.format_async = format_async
+      vim.api.nvim_exec_autocmds = exec_autocmds
+    end)
+
+    it('formats before the write if stale results are applied', function()
+      runner.format_async = function(bufnr, formatters, range, opts, callback)
+        local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+        runner.format_lines_async(bufnr, formatters, range, lines, opts, function(err, output)
+          callback(err, runner.apply_format(bufnr, lines, output, nil, false, false, false))
+        end)
+      end
+      load_config({ php = { 'fast' } })
+      local bufnr, path = edit('a.php')
+      save()
+      assert.equals('done', read(path))
+      settle(bufnr)
+      assert.equals(1, #writes)
+    end)
+
+    it('formats before the write if no event follows a formatter', function()
+      vim.api.nvim_exec_autocmds = function(event, opts)
+        if opts.pattern ~= 'ConformFormatPost' then
+          exec_autocmds(event, opts)
+        end
+      end
+      load_config({ php = { 'fast' } })
+      local bufnr, path = edit('a.php')
+      save()
+      assert.equals('done', read(path))
+      settle(bufnr)
+      assert.equals(1, #writes)
+    end)
+  end)
+
+  it('keeps formatting in the background after a buffer is reopened meanwhile', function()
+    local bufnr, path = edit('a.php')
+    save()
+    wait_for_run()
+    vim.cmd('bdelete')
+    bufnr = h.edit(path)
+    release()
+    vim.wait(200)
+    assert.equals('raw', read(path))
+    vim.fn.delete(join(root, 'job.release'))
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'raw again' })
+    save()
+    assert.equals('raw again', read(path))
+  end)
+
+  it('formats before the write once a formatter has no known process', function()
+    conform.formatters_by_ft.php = { 'fast' }
+    local bufnr, path = edit('a.php')
+    save()
+    wait_until('file was not formatted', function()
+      -- Simulates a Conform that stores the process under another name.
+      vim.b[bufnr].conform_pid = nil
+      return read(path) == 'done'
+    end)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'raw again' })
+    save()
+    assert.equals('done again', read(path))
+    assert.equals(3, #writes)
   end)
 
   it('keeps range formatting synchronous', function()

@@ -12,13 +12,13 @@ local TOOLING_SETTINGS = '.nvim/tooling.json'
 ---@field args_append? string[]
 
 ---@class dotfiles.ProjectToolingDefaults
----@field format_on_save? boolean
+---@field format_on_save? boolean|'before'
 ---@field lint_on_save? boolean
 
 ---@class dotfiles.ProjectToolingFiletypeSettings
 ---@field formatters? string[]
 ---@field linters? string[]
----@field format_on_save? boolean
+---@field format_on_save? boolean|'before'
 ---@field lint_on_save? boolean
 
 ---@class dotfiles.ProjectToolingSettings
@@ -30,7 +30,7 @@ local TOOLING_SETTINGS = '.nvim/tooling.json'
 ---@class dotfiles.ProjectResolvedToolingSettings
 ---@field formatters string[]
 ---@field linters string[]
----@field format_on_save? boolean
+---@field format_on_save? boolean|'before'
 ---@field lint_on_save? boolean
 ---@field formatter_overrides table<string, dotfiles.ProjectToolArgs>
 ---@field linter_overrides table<string, dotfiles.ProjectToolArgs>
@@ -58,7 +58,7 @@ end
 ---@param dest table
 ---@param field string
 local function parse_boolean_setting(relpath, key, value, dest, field)
-  if type(value) == 'boolean' then
+  if type(value) == 'boolean' or (field == 'format_on_save' and value == 'before') then
     dest[field] = value
   else
     log.warn(('Ignored unsupported key "%s" in %s'):format(key, relpath), TITLE)
@@ -496,7 +496,7 @@ function M.get_linters(bufnr)
 end
 
 ---@param bufnr integer
----@return boolean|nil
+---@return boolean|'before'|nil
 function M.get_format_on_save(bufnr)
   local tooling = get_tooling_settings(bufnr)
   if not tooling then
