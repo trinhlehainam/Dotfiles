@@ -62,11 +62,13 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/chezmoi" && cd "$RUNNER_TEMP/chezmoi"
           curl -fsSLO https://github.com/twpayne/chezmoi/releases/download/v${{ matrix.chezmoi }}/${{ matrix.archive }}
-          echo '${{ matrix.sha256 }}  ${{ matrix.archive }}' | shasum -a 256 --check
+          echo '${{ matrix.sha256 }}  ${{ matrix.archive }}' > checksum
           if [ '${{ matrix.os }}' = windows ]; then
+            sha256sum --check checksum
             "$SYSTEMROOT/System32/tar.exe" -xf ${{ matrix.archive }}
             cygpath -w "$PWD" >> "$GITHUB_PATH"
           else
+            shasum -a 256 --check checksum
             tar -xf ${{ matrix.archive }}
             echo "$PWD" >> "$GITHUB_PATH"
           fi
