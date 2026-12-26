@@ -15,3 +15,4 @@ smart-splits-nvim/backend-tmux 9e9e6aa9b3eb7a8d3896a993611622ac97abff52
 smart-splits-nvim/backend-wezterm ae840db696791f638c190c3e0534d2ddfcd5e6a7
 jay-babu/mason-nvim-dap.nvim 9a10e096703966335bd5c46c8c875d5b0690dade
 mason-org/mason.nvim 2a6940af80375532e5e9e7c1f2fc6319a1b7a69d
+folke/snacks.nvim f0b53692ffae53647b2cfd2627e8d9254994fa04

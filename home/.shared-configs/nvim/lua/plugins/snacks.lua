@@ -34,6 +34,29 @@ return {
           hidden = true, -- search in hidden files
           exclude = { '.git' }, -- exclude .git directory
         },
+        --- @doc: https://github.com/folke/snacks.nvim/blob/main/docs/picker.md#git_branches
+        git_branches = {
+          -- The git_log previewer renders the whole history again on every cursor move and has
+          -- no limit option. Add one to the command it builds, so its format stays upstream's.
+          preview = function(ctx)
+            local previewers = require('snacks.picker.preview')
+            local run = previewers.cmd
+            previewers.cmd = function(cmd, ...)
+              for index, arg in ipairs(cmd) do
+                if arg == 'log' then
+                  table.insert(cmd, index + 1, '--max-count=200')
+                  break
+                end
+              end
+              return run(cmd, ...)
+            end
+            local ok, err = pcall(previewers.git_log, ctx)
+            previewers.cmd = run
+            if not ok then
+              error(err, 0)
+            end
+          end,
+        },
       },
 
       -- Icons (requires nerd font)
