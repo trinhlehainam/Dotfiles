@@ -23,6 +23,10 @@ By default, nvim-lint skips `php`, `sh` and `bash` buffers on save. When linting
 
 In a PHP buffer with Intelephense attached, run `:IntelephenseIndexWorkspace` to reindex that workspace. It requests a graceful stop, then starts a replacement that can initialize while the old client is shutting down. Use `:IntelephenseIndexWorkspace!` to also request a cache clear.
 
+If a PHP project stores other checkouts in a top-level `worktrees/` directory, Intelephense can index every copy. Add `worktrees/**` to `intelephense.files.exclude` in that project's `.vscode/settings.json` only if the parent workspace can ignore those files. This leaves `src/worktrees/` visible. Open a worktree as its own workspace to index it separately.
+
+If the project has no exclusion list, merge the [PHP worktree example](examples/php-worktrees.json) into its settings. A custom list replaces the [Intelephense 1.18.5 defaults](https://github.com/bmewburn/vscode-intelephense/blob/v1.18.5/package.json#L142-L160), so check for new defaults after upgrades. From a PHP buffer in the parent workspace, run `:ProjectSettingsReload` and `:IntelephenseIndexWorkspace`, then check that a workspace symbol search returns the intended copy.
+
 After an automatic install fails, the installer warns once and skips further automatic attempts for that package in the current session. Each failed debug launch also reports the unavailable adapter. Check `:MasonLog`, then retry with `:MasonInstall <package>`. A successful retry can activate tools for matching open buffers once their dependencies are ready.
 
 If another Neovim instance is installing the tool, let it finish and reopen the file so the configuration picks up the receipt.
