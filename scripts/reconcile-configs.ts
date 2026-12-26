@@ -50,11 +50,7 @@ type LogWriters = {
   now: () => Date;
 };
 
-/** The chezmoi command that started the hook. `args` is its command line, joined with spaces. */
-export type ChezmoiCommand = { args: string; dir: string; name: string };
-
 export type ReconcileOptions = {
-  command?: ChezmoiCommand;
   hostHome?: string;
   hostKind?: PlatformKind;
   logMode?: LogMode;
@@ -299,65 +295,57 @@ function findSourceFiles(tool: ToolConfig, sourceStateRoot: string): SourceFile[
 class StopError extends Error {}
 
 /**
- * chezmoi would open a wrong path for a shared file, or add a second source for it, and then reject
- * the source state. Stop these commands first, and name the raw file.
+ * `chezmoi merge-all` gives all shared files of one directory the same source path, so each merge
+ * would overwrite the one before. Other commands leave at most a file that assertNoLeftovers reports.
  */
-function assertCommandIsSafe(runtime: ReconcileRuntime, targets: string[], command: ChezmoiCommand): void {
-  const { hostHome, rawRoot, targetPrefix } = runtime;
-  // chezmoi does not quote the arguments, so a path with spaces may span several words.
-  const words = command.args.split(" ");
-  const args = words.flatMap((_, start) =>
-    words.slice(start).map((_, length) => words.slice(start, start + length + 1).join(" ")),
+function assertMergeAllIsSafe(runtime: ReconcileRuntime, rawPaths: string[]): void {
+  const targetRoot = path.join(process.env.CHEZMOI_DEST_DIR ?? runtime.hostHome, runtime.targetPrefix);
+  const outdated = rawPaths.filter(
+    (rawPath) =>
+      readIfExists(path.join(targetRoot, rawPath)) !== readIfExists(path.join(runtime.rawRoot, rawPath)),
   );
-  const paths =
-    command.name === "merge-all"
-      ? targets.filter((target) => {
-          const deployed = readIfExists(path.join(hostHome, target));
-          return deployed !== null && deployed !== readIfExists(path.join(rawRoot, target.slice(targetPrefix.length)));
-        })
-      : ["add", "edit", "merge"].includes(command.name)
-        ? args
-            .map((arg) => toPosixPath(path.relative(hostHome, path.resolve(command.dir, arg))))
-            .filter((arg) => targets.some((target) => target === arg || target.startsWith(`${arg}/`)))
-        : [];
+  const clashing = outdated.filter((rawPath) =>
+    outdated.some((other) => other !== rawPath && path.dirname(other) === path.dirname(rawPath)),
+  );
 
-  for (const target of paths) {
-    const inTool = target === targetPrefix || target.startsWith(`${targetPrefix}/`);
-    if (inTool || command.name !== "edit") {
-      const rawPath = path.join(rawRoot, inTool ? target.slice(targetPrefix.length) : "");
-      throw new StopError(
-        [
-          `\`chezmoi ${command.name}\` does not work on shared files. Nothing was changed.`,
-          `  requested: ${path.join(hostHome, target)}`,
-          `  edit this instead: ${rawPath}`,
-          ...(command.name === "add" ? ["To add other files, name each one instead of its directory."] : []),
-        ].join("\n"),
-      );
-    }
+  if (clashing.length > 0) {
+    throw new StopError(
+      [
+        "`chezmoi merge-all` cannot merge several shared files from one directory. Nothing was changed.",
+        ...clashing.map((rawPath) => `  ${path.join(targetRoot, rawPath)}`),
+        `To keep an edit made to one of these, first copy it to the same file in ${runtime.rawRoot}`,
+        "Then update them. This asks before it overwrites an edited file:",
+        `  chezmoi apply ${quote(targetRoot, runtime.hostKind)}`,
+      ].join("\n"),
+    );
   }
 }
 
+/** Quotes a path for PowerShell on Windows and for POSIX shells elsewhere. */
+function quote(value: string, hostKind: PlatformKind): string {
+  return `'${value.replaceAll("'", hostKind === "windows" ? "''" : `'\\''`)}'`;
+}
+
 /** Files that make chezmoi reject the source state. They may hold the user's text, so keep them. */
-function assertNoLeftovers(runtime: ReconcileRuntime, sourceFiles: SourceFile[], rawPaths: string[]): void {
-  const leftovers = sourceFiles
-    .filter(({ kind, legacy }) => kind === runtime.hostKind && !legacy)
-    .flatMap(({ rawPath, sourcePath }) => {
-      const stray = path.basename(sourcePath) === "create_empty_";
-      return stray || rawPaths.includes(rawPath)
-        ? [{ rawPath: path.join(runtime.rawRoot, stray ? path.dirname(rawPath) : rawPath), sourcePath }]
-        : [];
-    });
+function assertNoLeftovers({ hostKind, rawRoot }: ReconcileRuntime, sourceFiles: SourceFile[], rawPaths: string[]): void {
+  const leftovers = sourceFiles.flatMap(({ kind, legacy, rawPath, sourcePath }) => {
+    const stray = path.basename(sourcePath) === "create_empty_";
+    if (kind !== hostKind || legacy || !(stray || rawPaths.includes(rawPath))) {
+      return [];
+    }
+    const sharedPath = path.join(rawRoot, stray ? path.dirname(rawPath) : rawPath);
+    return [{ sharedPath: stray ? `the right file in ${sharedPath}` : sharedPath, sourcePath }];
+  });
 
   if (leftovers.length > 0) {
-    const shown = leftovers.slice(0, 5);
+    const remove = hostKind === "windows" ? "Remove-Item -LiteralPath" : "rm";
     throw new StopError(
       [
-        `${leftovers.length} file(s) in the chezmoi source clash with shared files. Nothing was changed.`,
-        ...shown.flatMap(({ rawPath, sourcePath }) => [
-          `  shared: ${rawPath}`,
-          `  delete after moving any changes you want to the shared file: rm "${sourcePath}"`,
-        ]),
-        ...(leftovers.length > shown.length ? [`  and ${leftovers.length - shown.length} more`] : []),
+        "These files in the chezmoi source clash with shared files. Nothing was changed.",
+        "First move any text you want to keep:",
+        ...leftovers.map(({ sharedPath, sourcePath }) => `  from ${sourcePath}\n    to ${sharedPath}`),
+        "Then delete them:",
+        ...leftovers.map(({ sourcePath }) => `  ${remove} ${quote(sourcePath, hostKind)}`),
       ].join("\n"),
     );
   }
@@ -398,11 +386,6 @@ export async function reconcileAllTools(
 ): Promise<ReconcileAllSummary> {
   validateToolRegistry(toolList);
 
-  const command = options.command ?? {
-    args: process.env.CHEZMOI_ARGS ?? "",
-    dir: process.env.CHEZMOI_COMMAND_DIR ?? process.cwd(),
-    name: process.env.CHEZMOI_COMMAND ?? "",
-  };
   const sourceStateRoot = path.resolve(resolveBasePaths(options, defaultRepoRoot).sourceStateRoot);
   const externalsPath = path.join(sourceStateRoot, ".shared-configs.json");
   const removeManifestPath = path.join(sourceStateRoot, ".chezmoiremove");
@@ -432,8 +415,10 @@ export async function reconcileAllTools(
     }
 
     const prefix = `${targetPrefix}/`;
-    assertCommandIsSafe(runtime, rawPaths.map((rawPath) => prefix + rawPath), command);
     assertNoLeftovers(runtime, sourceFiles[index]!, rawPaths);
+    if (process.env.CHEZMOI_COMMAND === "merge-all") {
+      assertMergeAllIsSafe(runtime, rawPaths);
+    }
     const moved = new Set(
       sourceFiles[index]!
         .filter(({ kind, legacy }) => !legacy && kind === runtime.hostKind)

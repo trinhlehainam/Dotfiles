@@ -125,32 +125,77 @@ test("a file added beside the shared ones is visible to Git and survives the hoo
   expect(read(join(repo, sourceDir, "lua/mine.lua"))).toBe("mine\n");
 });
 
-const sourceFiles = () => readdirSync(join(repo, "home"), { recursive: true }).map(String).sort();
+test("the hook does not depend on how many files a command names", () => {
+  const args = Array.from({ length: 600 }, (_, index) => join(temp, "ho me/many", `some-file-name-${index}.txt`));
+  for (const command of ["add", "edit", "merge"]) {
+    const result = spawnSync(process.execPath, ["run", join(repo, "scripts/reconcile-configs.ts")], {
+      encoding: "utf8",
+      env: { ...process.env, CHEZMOI_ARGS: ["chezmoi", command, ...args].join(" "), CHEZMOI_COMMAND: command },
+      timeout: 5_000,
+    });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+  }
+}, 20_000);
+
+test("add works on ordinary files and directories beside the shared ones", () => {
+  write(target("init.lua backup"), "ordinary\n");
+  write(target("new dir/a.lua"), "ordinary\n");
+  for (const args of [[target("init.lua backup")], [target("new dir")], ["--recursive=false", target(".")]]) {
+    expect(chezmoi("add", ...args)).toMatchObject({ status: 0 });
+  }
+  expect(chezmoi("apply")).toMatchObject({ status: 0 });
+});
 
 test.each([
-  ["edit init.lua", ["edit"], "init.lua"],
-  ["edit --apply on a nested file", ["edit", "--apply"], "lua/deep/a.lua"],
-  ["edit on a directory", ["edit"], "lua"],
-  ["edit on the tool directory", ["edit"], "."],
-  ["merge", ["merge"], "init.lua"],
-  ["merge-all", ["merge-all"], null],
-  ["add", ["add"], "init.lua"],
-  ["add --force", ["add", "--force"], "init.lua"],
-  ["manage, an alias of add,", ["manage", "--force"], "init.lua"],
-  ["add on a directory", ["add", "--force"], "."],
-] as [string, string[], string | null][])("%s stops before it can misplace text, and names the raw file", (_, command, name) => {
-  write(raw("lua/deep/a.lua"), "a\n");
-  expect(chezmoi("apply")).toMatchObject({ status: 0 });
+  ["edit", ["edit"], "create_empty_"],
+  ["merge", ["merge"], "create_empty_"],
+  ["merge-all with one outdated file per directory", ["merge-all"], "create_empty_"],
+  ["add", ["add", "--force"], "init.lua"],
+])("text that %s saves for a shared file survives, and the next command reports it", (_, command, leftover) => {
   write(target("init.lua"), "target edit\n");
-  const before = sourceFiles();
+  const path = join(repo, sourceDir, leftover);
+  const saved = chezmoi(...command, ...(command[0] === "merge-all" ? [] : [target("init.lua")]));
+  if (saved.output.includes("create_empty_: invalid path")) {
+    // Newer versions refuse to edit the file. Nothing is saved, so nothing can be lost.
+    expect(existsSync(path)).toBe(false);
+    return;
+  }
+  expect(saved).toMatchObject({ status: 0 });
+  const text = read(path);
+  expect(text).toBe(leftover === "init.lua" ? "target edit\n" : "saved by tool\n");
 
-  const result = chezmoi(...command, ...(name === null ? [] : [target(name)]));
-  expect(result.status).not.toBe(0);
-  expect(result.output).toContain(`edit this instead: ${raw(name ?? "init.lua")}\n`);
-  expect(result.output).not.toContain("    at ");
-  expect(sourceFiles()).toEqual(before);
-  expect(read(target("init.lua"))).toBe("target edit\n");
+  for (const next of [["status"], ["apply", "--force"], ["merge-all"]]) {
+    const result = chezmoi(...next);
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(path);
+    expect(read(path)).toBe(text);
+  }
+  rmSync(path);
   expect(chezmoi("status")).toMatchObject({ status: 0 });
+});
+
+test("merge-all stops before it saves two shared files to one path, and its advice works", () => {
+  write(raw("new-a.lua"), "pulled\n");
+  write(raw("new-b.lua"), "pulled\n");
+  const result = chezmoi("merge-all");
+  expect(result.status).not.toBe(0);
+  expect(result.output).toContain(`${target("new-a.lua")}\n`);
+  expect(result.output).toContain(`chezmoi apply '${target(".")}'\n`);
+  expect(result.output).not.toContain(target("init.lua"));
+  expect(existsSync(join(repo, sourceDir))).toBe(false);
+
+  expect(chezmoi("apply", target("."))).toMatchObject({ status: 0 });
+  expect(chezmoi("merge-all")).toMatchObject({ status: 0 });
+});
+
+test("merge-all merges ordinary files while a pulled shared file is not applied yet", () => {
+  const ordinary = join(repo, "home/dot_ordinary");
+  write(ordinary, "source\n");
+  expect(chezmoi("apply")).toMatchObject({ status: 0 });
+  write(join(temp, "ho me/.ordinary"), "target edit\n");
+  write(raw("init.lua"), "pulled\n");
+  expect(chezmoi("merge-all")).toMatchObject({ status: 0 });
+  expect(read(ordinary)).toBe("saved by tool\n");
 });
 
 test("edit and merge still open ordinary files beside the shared ones", () => {
@@ -174,8 +219,9 @@ test.each([
   write(leftover, "my text\n");
   const result = chezmoi("apply", "--force");
   expect(result.status).not.toBe(0);
-  expect(result.output).toContain(`shared: ${join(repo, rawName)}\n`);
-  expect(result.output).toContain(`rm "${leftover}"\n`);
+  expect(result.output).toContain(`${join(repo, rawName)}\n`);
+  expect(result.output).toContain(`${windows ? "Remove-Item -LiteralPath" : "rm"} '${leftover}'\n`);
+  expect(result.output).not.toContain("    at ");
   expect(read(leftover)).toBe("my text\n");
   rmSync(leftover);
   expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
