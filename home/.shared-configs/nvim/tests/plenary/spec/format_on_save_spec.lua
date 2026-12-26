@@ -224,6 +224,26 @@ describe('format on save', function()
     assert.same({}, messages)
   end)
 
+  it('ignores a replaced run after another buffer has finished', function()
+    conform.formatters_by_ft.php = { 'fast' }
+    local bufnr, path = edit('a.cs')
+    save()
+    wait_for_run()
+    local _, other = edit('b.php')
+    save()
+    wait_until('other file was not formatted', function()
+      return read(other) == 'done'
+    end)
+    vim.cmd.buffer(bufnr)
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'raw second' })
+    save()
+    vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { 'typed' })
+    vim.wait(200)
+    assert.equals('raw second', read(path))
+    assert.is_true(vim.bo[bufnr].modified)
+    assert.same({}, messages)
+  end)
+
   it('drops the partial output of a formatter stopped by a second save', function()
     conform.formatters_by_ft.php = { 'hanging' }
     local bufnr, path = edit('a.php', { 'raw', 'raw' })

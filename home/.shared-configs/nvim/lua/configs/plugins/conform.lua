@@ -117,9 +117,10 @@ conform.setup({
     options.timeout_ms = 3000
     return options,
       function(err)
-        if running[bufnr] == run then
-          running[bufnr] = nil
+        if running[bufnr] ~= run then
+          return -- A newer save replaced this run.
         end
+        running[bufnr] = nil
         if not err or not run.applies then
           return
         end
