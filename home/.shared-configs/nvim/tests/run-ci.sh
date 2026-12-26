@@ -25,6 +25,7 @@ while read -r repo revision || [ -n "$repo" ]; do
   esac
   [ "${#revision}" -eq 40 ] || { echo "Expected a full commit ID for $repo" >&2; exit 1; }
   dir="$XDG_DATA_HOME/nvim/lazy/${repo##*/}"
+  [ ! -e "$dir" ] || { echo "Duplicate plugin directory for $repo" >&2; exit 1; }
   # Only reuse Git objects. Each run gets private files at the locked commit.
   if [ -n "$cache" ] && [ -d "$cache/$revision.git" ]; then
     if git clone -q --no-hardlinks --no-checkout "$cache/$revision.git" "$stage/restore" &&
@@ -38,10 +39,12 @@ while read -r repo revision || [ -n "$repo" ]; do
   git init -q "$dir"
   git -C "$dir" fetch -q --depth=1 "https://github.com/$repo.git" "$revision"
   git -C "$dir" checkout -q --detach "$revision"
-  if [ -n "$cache" ] && [ ! -e "$cache/$revision.git" ]; then
-    # Another run can populate the same entry concurrently.
-    git clone -q --bare --no-hardlinks "$dir" "$cache/$revision.git" ||
+  if [ -n "$cache" ] && [ ! -e "$cache/$revision.git" ] && seed=$(mktemp -d "$cache/.seed.XXXXXXXX"); then
+    # Publish a complete entry on the same filesystem. Concurrent writers may race.
+    git clone -q --bare --no-hardlinks "$dir" "$seed/$revision.git" &&
+      mv "$seed/$revision.git" "$cache/" ||
       echo "Could not cache $repo, continuing with the fresh checkout" >&2
+    rm -rf "$seed"
   fi
 done < tests/plugins.lock
 

@@ -42,9 +42,20 @@ jobs:
           version: ${{ matrix.version }}
       - run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
       - uses: actions/cache@v6
+        id: plugins
         with:
           path: ${{ runner.temp }}/nvim-test-plugins
           key: nvim-test-plugins-v1-${{ hashFiles('home/.shared-configs/nvim/tests/plugins.lock') }}
+          restore-keys: nvim-test-plugins-v1-
       - run: make -C home/.shared-configs/nvim test-ci
         env:
           NVIM_TEST_PLUGIN_CACHE: ${{ runner.temp }}/nvim-test-plugins
+      - name: Keep only current pins in the next CI cache
+        if: steps.plugins.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          pins=$(<home/.shared-configs/nvim/tests/plugins.lock)
+          for entry in "$RUNNER_TEMP"/nvim-test-plugins/*.git; do
+            name=${entry##*/}
+            [[ $pins == *" ${name%.git}"* ]] || rm -rf -- "$entry"
+          done

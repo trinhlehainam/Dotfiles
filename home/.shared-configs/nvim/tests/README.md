@@ -1,6 +1,6 @@
 # Neovim checks
 
-From `home/.shared-configs/nvim` in a full repository checkout, run `make test-ci` for the Neovim specs and both terminal integrations. It needs a POSIX shell, Neovim 0.12 or later, Git, GNU Make, Bash, tmux and network access to stage the pinned plugins in a temporary directory. CI targets Neovim 0.12.7 and 0.13.0. Your interactive Neovim uses its own `lazy-lock.json`. [Test plugin revisions](plugins.lock)
+From `home/.shared-configs/nvim` in a full repository checkout, run `make test-ci` for the Neovim specs and both terminal integrations. It needs a POSIX shell, Neovim 0.12 or later, Git, GNU Make, Bash and tmux. Staging uncached plugins also needs network access. CI targets Neovim 0.12.7 and 0.13.0. Your interactive Neovim uses its own `lazy-lock.json`. [Test plugin revisions](plugins.lock)
 
 For repeated runs, set `NVIM_TEST_PLUGIN_CACHE` to a dedicated local directory you trust.
 The first run saves a bare Git repository for each pinned commit. Later runs can work
