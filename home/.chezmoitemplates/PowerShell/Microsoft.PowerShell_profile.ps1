@@ -8,17 +8,58 @@ if (Test-Path -Path alias:curl)
 	Remove-Item alias:curl 
 }
 
-# Check if module exists
-# INFO: https://stackoverflow.com/questions/28740320/how-do-i-check-if-a-powershell-module-is-installed
 # INFO: https://github.com/kelleyma49/PSFzf
-if (Get-Module -ListAvailable -Name PSFzf)
+# Finding the folder is much faster than Get-Module -ListAvailable.
+if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (Test-Path -LiteralPath "$_/PSFzf") })
 {
 	$env:FZF_DEFAULT_COMMAND="fd . --hidden --exclude .git"
 	$env:FZF_CTRL_T_COMMAND="$env:FZF_DEFAULT_COMMAND"
 
-	Import-Module PSFzf
-	# https://github.com/kelleyma49/PSFzf/blob/master/docs/Set-PsFzfOption.md
-	Set-PsFzfOption -PSReadlineChordProvider 'Ctrl+t' -PSReadlineChordReverseHistory 'Ctrl+r' -GitKeyBindings
+	# Importing PSFzf takes seconds, so the first press of one of its keys does it.
+	function Invoke-PsFzfKey
+	{
+		param (
+			[scriptblock]$Handler
+		)
+
+		try
+		{
+			Import-Module PSFzf -Global -ErrorAction Stop
+			# Rebinds the keys below to PSFzf's own handlers.
+			# https://github.com/kelleyma49/PSFzf/blob/master/docs/Set-PsFzfOption.md
+			Set-PsFzfOption -PSReadlineChordProvider 'Ctrl+t' -PSReadlineChordReverseHistory 'Ctrl+r' -PSReadlineChordSetLocation 'Alt+c' -PSReadlineChordReverseHistoryArgs 'Alt+a' -GitKeyBindings
+		} catch
+		{
+			# Do not repeat a slow, failing import on every press.
+			Get-PSReadLineKeyHandler -Bound | Where-Object Description -eq 'Load PSFzf' | ForEach-Object { Remove-PSReadLineKeyHandler -Chord $_.Key }
+			Set-PSReadLineKeyHandler -Chord 'Ctrl+r' -Function ReverseSearchHistory
+			Write-Host "`nPSFzf did not load: $_"
+			$encoding = [Console]::OutputEncoding
+			[Console]::OutputEncoding = [Text.Encoding]::UTF8
+			[Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt($null, [Console]::CursorTop)
+			[Console]::OutputEncoding = $encoding
+			return
+		}
+		# The handlers use functions private to the module, so run them in its scope.
+		& (Get-Module PSFzf) $Handler
+	}
+
+	$psFzfKeys = @{
+		'Ctrl+t' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerProvider } }
+		'Ctrl+r' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerHistory } }
+		'Alt+c' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerSetLocation } }
+		'Alt+a' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerHistoryArgs } }
+		'Ctrl+g,Ctrl+b' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitBranches) } }
+		'Ctrl+g,Ctrl+f' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitFiles) } }
+		'Ctrl+g,Ctrl+h' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitHashes) } }
+		'Ctrl+g,Ctrl+p' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitPullRequests) } }
+		'Ctrl+g,Ctrl+s' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitStashes) } }
+		'Ctrl+g,Ctrl+t' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitTags) } }
+	}
+	foreach ($chord in $psFzfKeys.Keys)
+	{
+		Set-PSReadLineKeyHandler -Chord $chord -Description 'Load PSFzf' -ScriptBlock $psFzfKeys[$chord]
+	}
 } else
 {
 	Write-Host "PSFzf module does not exist"
@@ -126,6 +167,7 @@ if (Test-Command bat)
 	Set-Alias -Name cat -Value bat -Option AllScope
 }
 
-Invoke-Expression (&starship init powershell)
+# Plain "starship init powershell" only prints a command that starts starship again with this flag.
+Invoke-Expression (&starship init powershell --print-full-init | Out-String)
 fnm env --use-on-cd | Out-String | Invoke-Expression
 Invoke-Expression (& { (zoxide init powershell | Out-String) })
