@@ -119,6 +119,125 @@ describe('Lua workspace libraries', function()
     assert.is_false(has_library(client, annotations))
   end)
 
+  it('loads the runtime when only an unopened file uses it', function()
+    for name, content in pairs({
+      ['init.lua'] = 'vim.o.number = true\n',
+      ['.nvim.lua'] = 'vim.bo.expandtab = true\n',
+      ['home/dot_config/nvim/lua/plugins/editor.lua'] = '---@param client vim.lsp.Client\n',
+    }) do
+      local root = h.mktemp_root(base, 'unopened-' .. name:gsub('%W', '-'))
+      h.write_file(h.join(root, name), content)
+      local client = open(root, { 'return {}' })
+      assert.is_true(loads(client, runtime), name)
+    end
+  end)
+
+  it('does not count other words or vendored files as use of the runtime', function()
+    local root = h.mktemp_root(base, 'unrelated')
+    h.write_file(h.join(root, 'editor.lua'), 'return "nvim.exe"\n')
+    h.write_file(h.join(root, 'notes.md'), 'vim.o.number\n')
+    h.write_file(h.join(root, 'node_modules', 'pkg', 'init.lua'), 'vim.o.number = true\n')
+    local found
+    local new_work = vim.uv.new_work
+    vim.uv.new_work = function(work, done)
+      return new_work(work, function(result)
+        found = result
+        done(result)
+      end)
+    end
+    local ok, client = pcall(open, root, { 'return {}' })
+    vim.uv.new_work = new_work
+    assert.is_true(ok, client)
+    assert.is_true(vim.wait(2000, function()
+      return found ~= nil
+    end))
+    assert.is_false(found)
+    assert.is_false(has_library(client, runtime))
+  end)
+
+  describe('completion menu while the runtime loads', function()
+    local original, shown, client, buf
+
+    before_each(function()
+      original = { blink = package.loaded['blink.cmp'], mode = vim.fn.mode }
+      shown = {}
+      package.loaded['blink.cmp'] = {
+        show = function(opts)
+          shown[#shown + 1] = opts
+        end,
+      }
+      -- Headless specs cannot stay in Insert mode while they wait.
+      vim.fn.mode = function()
+        return 'i'
+      end
+      client, buf = open(h.mktemp_root(base, 'menu'), { 'return {}', '' })
+      vim.api.nvim_set_current_buf(buf)
+    end)
+
+    after_each(function()
+      package.loaded['blink.cmp'], vim.fn.mode = original.blink, original.mode
+      pcall(vim.api.nvim_del_augroup_by_name, 'dotfiles-lua-runtime-menu')
+    end)
+
+    local function type_line(text)
+      vim.api.nvim_buf_set_lines(buf, 1, 2, false, { text })
+      vim.api.nvim_win_set_cursor(0, { 2, #text })
+      vim.o.virtualedit = 'onemore'
+      vim.api.nvim_win_set_cursor(0, { 2, #text })
+      vim.o.virtualedit = ''
+    end
+
+    local function progress(kind)
+      vim.api.nvim_exec_autocmds('LspProgress', {
+        pattern = kind,
+        data = { client_id = client.id, params = { token = 1, value = { kind = kind } } },
+      })
+    end
+
+    local function load_runtime()
+      type_line('vim.a')
+      assert.is_true(loads(client, runtime))
+      progress('begin')
+    end
+
+    it('asks again when the server finishes', function()
+      load_runtime()
+      assert.same({}, shown)
+      progress('end')
+      assert.same({ { providers = { 'lsp' } } }, shown)
+    end)
+
+    it('leaves a menu alone that opened in the meantime', function()
+      load_runtime()
+      vim.api.nvim_exec_autocmds('User', { pattern = 'BlinkCmpMenuOpen' })
+      progress('end')
+      assert.same({}, shown)
+    end)
+
+    it('does nothing after Insert mode ends', function()
+      load_runtime()
+      vim.api.nvim_exec_autocmds('InsertLeave', {})
+      progress('end')
+      assert.same({}, shown)
+    end)
+
+    it('does nothing once the cursor has left the word', function()
+      load_runtime()
+      type_line('vim.api, other')
+      progress('end')
+      assert.same({}, shown)
+    end)
+
+    it('does nothing for later work by the server', function()
+      load_runtime()
+      vim.api.nvim_exec_autocmds('User', { pattern = 'BlinkCmpMenuOpen' })
+      progress('end')
+      progress('begin')
+      progress('end')
+      assert.same({}, shown)
+    end)
+  end)
+
   it('loads generated settings types where an annotation names them', function()
     for index, line in ipairs({
       '---@type lsp.gopls',
