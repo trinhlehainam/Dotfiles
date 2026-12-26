@@ -72,4 +72,25 @@ describe('tmux plugin startup', function()
     vim.wait(300)
     assert.equals(1, runs())
   end)
+
+  it('reports a missing plugin manager on reload without covering the pane', function()
+    vim.fn.delete(home .. '/.tmux/plugins/tpm/tpm')
+    assert.equals(0, tmux('new-session', '-d', 'sleep 300').code)
+    local client = vim.fn.jobstart({ 'tmux', '-S', home .. '/tmux.sock', 'attach' }, {
+      pty = true,
+      env = { HOME = home, TMUX = '', TERM = 'xterm-256color' },
+    })
+    assert.is_true(vim.wait(5000, function()
+      return vim.trim(tmux('list-clients').stdout) ~= ''
+    end, 20))
+    tmux('source-file', home .. '/.tmux.conf')
+    local reported = vim.wait(5000, function()
+      return tmux('show-messages').stdout:find('TPM failed to load (exit status 127)', 1, true)
+        ~= nil
+    end, 20)
+    local mode = vim.trim(tmux('display-message', '-p', '#{pane_mode}').stdout)
+    vim.fn.jobstop(client)
+    assert.is_true(reported)
+    assert.equals('', mode)
+  end)
 end)
