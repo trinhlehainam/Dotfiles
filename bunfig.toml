@@ -1,0 +1,3 @@
+[test]
+# Avoid discovering test copies in nested worktrees and research snapshots.
+root = "./scripts"

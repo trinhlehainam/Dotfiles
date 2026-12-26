@@ -23,3 +23,5 @@ After editing the bootstrap hook in your active source checkout, run `chezmoi in
 - [Neovim checks](home/.shared-configs/nvim/tests/README.md)
 
 The repository’s TypeScript tools require Bun and pnpm. From the repository root, run `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test`.
+
+Bun discovers tests under `scripts/` in the current checkout. Keep new tooling tests there. To run one file, use `bun test ./scripts/worktree-dev.test.ts`. To test another worktree, run the checks from its root.
