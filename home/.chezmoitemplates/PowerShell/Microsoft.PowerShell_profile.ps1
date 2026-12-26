@@ -22,18 +22,47 @@ if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (
 			[scriptblock]$Handler
 		)
 
+		$options = @{
+			PSReadlineChordProvider = 'Ctrl+t'
+			PSReadlineChordReverseHistory = 'Ctrl+r'
+			GitKeyBindings = $true
+		}
+		if ($psFzfKeys.ContainsKey('Alt+c')) { $options.PSReadlineChordSetLocation = 'Alt+c' }
+		if ($psFzfKeys.ContainsKey('Alt+a')) { $options.PSReadlineChordReverseHistoryArgs = 'Alt+a' }
+
+		$notice = ''
+		if (-not (Get-Module PSFzf))
+		{
+			# Keep to the current row: wrapping could scroll the screen under PSReadLine.
+			$left, $top = [Console]::CursorLeft, [Console]::CursorTop
+			$room = [Math]::Max(0, [Console]::WindowWidth - $left - 1)
+			$notice = ' [loading fzf...]'
+			$notice = $notice.Substring(0, [Math]::Min($notice.Length, $room))
+			[Console]::Write($notice)
+		}
+		$failure = $null
 		try
 		{
 			Import-Module PSFzf -Global -ErrorAction Stop
 			# Rebinds the keys below to PSFzf's own handlers.
 			# https://github.com/kelleyma49/PSFzf/blob/master/docs/Set-PsFzfOption.md
-			Set-PsFzfOption -PSReadlineChordProvider 'Ctrl+t' -PSReadlineChordReverseHistory 'Ctrl+r' -PSReadlineChordSetLocation 'Alt+c' -PSReadlineChordReverseHistoryArgs 'Alt+a' -GitKeyBindings
+			Set-PsFzfOption @options
 		} catch
+		{
+			$failure = $_
+		}
+		if ($notice)
+		{
+			[Console]::SetCursorPosition($left, $top)
+			[Console]::Write(' ' * $notice.Length)
+			[Console]::SetCursorPosition($left, $top)
+		}
+		if ($failure)
 		{
 			# Do not repeat a slow, failing import on every press.
 			Get-PSReadLineKeyHandler -Bound | Where-Object Description -eq 'Load PSFzf' | ForEach-Object { Remove-PSReadLineKeyHandler -Chord $_.Key }
 			Set-PSReadLineKeyHandler -Chord 'Ctrl+r' -Function ReverseSearchHistory
-			Write-Host "`nPSFzf did not load: $_"
+			Write-Host "`nPSFzf did not load: $failure"
 			$encoding = [Console]::OutputEncoding
 			[Console]::OutputEncoding = [Text.Encoding]::UTF8
 			[Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt($null, [Console]::CursorTop)
@@ -56,9 +85,15 @@ if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (
 		'Ctrl+g,Ctrl+s' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitStashes) } }
 		'Ctrl+g,Ctrl+t' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitTags) } }
 	}
-	foreach ($chord in $psFzfKeys.Keys)
+	if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue)
 	{
-		Set-PSReadLineKeyHandler -Chord $chord -Description 'Load PSFzf' -ScriptBlock $psFzfKeys[$chord]
+		# Like PSFzf, leave its two default Alt keys alone when they are already bound.
+		$boundKeys = (Get-PSReadLineKeyHandler -Bound | Where-Object Description -ne 'Load PSFzf').Key
+		'Alt+c', 'Alt+a' | Where-Object { $boundKeys -contains $_ } | ForEach-Object { $psFzfKeys.Remove($_) }
+		foreach ($chord in $psFzfKeys.Keys)
+		{
+			Set-PSReadLineKeyHandler -Chord $chord -Description 'Load PSFzf' -ScriptBlock $psFzfKeys[$chord]
+		}
 	}
 } else
 {

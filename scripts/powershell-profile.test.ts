@@ -34,17 +34,27 @@ $block = $ast.Find({
 }, $true).Extent.Text
 Import-Module PSReadLine
 $env:PSModulePath = $PSScriptRoot
+# Defaults differ by platform and version, so start with both Alt keys free.
+Remove-PSReadLineKeyHandler -Chord 'Alt+a', 'Alt+c'
 . ([scriptblock]::Create($block))
 $loadedAtStartup = [bool](Get-Module PSFzf)
 $keys = @(Get-PSReadLineKeyHandler -Bound | Where-Object Description -eq 'Load PSFzf' | ForEach-Object Key)
 $output = & $psFzfKeys['Ctrl+t']
 $loadedAfterKey = [bool](Get-Module PSFzf)
+$freeOptions = @($options.Keys)
+Remove-Module PSFzf
+# An existing Alt binding must survive startup and the first key press.
+Set-PSReadLineKeyHandler -Chord 'Alt+a' -Function SelectCommandArgument
+. ([scriptblock]::Create($block))
+$null = & $psFzfKeys['Ctrl+t']
+$altA = (Get-PSReadLineKeyHandler -Bound | Where-Object Key -eq 'Alt+a').Function
+$boundOptions = @($options.Keys)
 Remove-Module PSFzf
 $env:PSModulePath = Join-Path $PSScriptRoot 'missing'
 $missing = . ([scriptblock]::Create($block)) 6>&1 | Out-String
 @{
     loadedAtStartup = $loadedAtStartup; keys = $keys; output = $output; loadedAfterKey = $loadedAfterKey
-    options = @($options.Keys); missing = $missing.Trim()
+    freeOptions = $freeOptions; boundOptions = $boundOptions; altA = $altA; missing = $missing.Trim()
 } | ConvertTo-Json -Compress
 `,
     );
@@ -58,9 +68,13 @@ $missing = . ([scriptblock]::Create($block)) 6>&1 | Out-String
     ]);
     expect(state.output).toBe("private handler ran");
     expect(state.loadedAfterKey).toBe(true);
-    expect(state.options.sort()).toEqual([
+    expect(state.freeOptions.sort()).toEqual([
       "GitKeyBindings", "PSReadlineChordProvider", "PSReadlineChordReverseHistory",
       "PSReadlineChordReverseHistoryArgs", "PSReadlineChordSetLocation",
+    ]);
+    expect(state.altA).toBe("SelectCommandArgument");
+    expect(state.boundOptions.sort()).toEqual([
+      "GitKeyBindings", "PSReadlineChordProvider", "PSReadlineChordReverseHistory", "PSReadlineChordSetLocation",
     ]);
     expect(state.missing).toBe("PSFzf module does not exist");
   } finally {
