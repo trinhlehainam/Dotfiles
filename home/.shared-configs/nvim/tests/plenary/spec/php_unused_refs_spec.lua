@@ -176,6 +176,17 @@ describe('Intelephense unused reference diagnostics', function()
     assert.equals(previous + 1, diagnostic_changes)
   end)
 
+  it('keeps the original response intact when resolving only part of a batch', function()
+    attach()
+    local response = { lens(1, 'unused'), lens(2, 'ignored', '1 Reference') }
+    local original = vim.deepcopy(response)
+    share(response)
+    request(resolve_method, 'unused')(nil, lens(1, 'unused', '0 References'))
+    assert_hint()
+    assert.same(original, response)
+    assert.same({}, session.requests)
+  end)
+
   it('publishes a delayed success after the first resolve is rejected', function()
     respond = function(method, params)
       if method == resolve_method and params.data.symbol == 'rejected' then
