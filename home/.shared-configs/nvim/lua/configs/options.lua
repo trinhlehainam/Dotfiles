@@ -26,6 +26,45 @@ vim.o.breakindent = true
 
 vim.o.undofile = true
 
+-- 'undofile' hashes the whole buffer on every open and save. Skip it for huge files.
+-- Undo still works within the session, and an existing undo file is left alone.
+-- At 10 MB hashing adds roughly 0.15 s to each open and save, and it grows with size.
+local undofile_max_bytes = 10 * 1024 * 1024
+
+local function limit_undofile(buf, bytes)
+  local exclude = bytes > undofile_max_bytes
+  if exclude == (vim.b[buf].undofile_excluded or false) then
+    return
+  end
+  -- Keep a local 'noundofile' that was not set here.
+  if exclude and not vim.bo[buf].undofile then
+    return
+  end
+  vim.b[buf].undofile_excluded = exclude
+  -- Changing the option, even to off, loads an undo file that matches the current text.
+  -- Before a read that text is empty, so undo could later damage the file's content.
+  local undodir = vim.go.undodir
+  vim.go.undodir = ''
+  vim.bo[buf].undofile = not exclude
+  vim.go.undodir = undodir
+end
+
+local undofile_group = vim.api.nvim_create_augroup('dotfiles-undofile-limit', { clear = true })
+vim.api.nvim_create_autocmd('BufReadPre', {
+  group = undofile_group,
+  callback = function(args)
+    limit_undofile(args.buf, math.max(vim.fn.getfsize(args.match), 0))
+  end,
+})
+-- The text may have grown or shrunk since it was read.
+vim.api.nvim_create_autocmd('BufWritePre', {
+  group = undofile_group,
+  callback = function(args)
+    local lines = vim.api.nvim_buf_line_count(args.buf)
+    limit_undofile(args.buf, vim.api.nvim_buf_get_offset(args.buf, lines))
+  end,
+})
+
 -- Pick up agent edits when returning to an unmodified file. Keep local edits intact.
 vim.o.autoread = true
 vim.api.nvim_create_autocmd({ 'FocusGained', 'BufEnter' }, {
