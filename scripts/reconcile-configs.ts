@@ -294,6 +294,18 @@ function removeLegacyWrapper({ root, wrapperPath }: LegacyWrapper): void {
   }
 }
 
+/** Whether an ordinary chezmoi source file, other than an earlier wrapper, provides `target`. */
+function hasOrdinarySource(root: string, target: string, legacyPaths: Set<string>): boolean {
+  const dir = path.join(root, path.posix.dirname(target).replace(/^\./, "dot_"));
+  return listFiles(dir).some(
+    (name) =>
+      !legacyPaths.has(path.join(dir, name)) &&
+      name
+        .replace(/^(?:(?:create|modify|symlink|encrypted|private|readonly|empty|executable|literal)_)*/, "")
+        .replace(/(?:\.literal|\.tmpl)+$/, "") === path.posix.basename(target),
+  );
+}
+
 function overlaps(left: string, right: string): boolean {
   return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
 }
@@ -386,8 +398,13 @@ export async function reconcileAllTools(
 
   // chezmoi rejects removing a path that is also a target, or a parent or child of one.
   const targets = Object.keys(externals);
+  const legacyPaths = new Set(legacyWrappers.flat().map(({ wrapperPath }) => wrapperPath));
   const removeEntries = [...new Set(candidates)]
-    .filter((entry) => !targets.some((target) => overlaps(entry, target)))
+    .filter(
+      (entry) =>
+        !targets.some((target) => overlaps(entry, target)) &&
+        !hasOrdinarySource(sourceStateRoot, entry, legacyPaths),
+    )
     .sort();
 
   writeFileIfChanged(removeManifestPath, removeEntries.map((entry) => `${entry}\n`).join(""));

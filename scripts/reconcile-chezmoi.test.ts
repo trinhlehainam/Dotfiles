@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -127,6 +127,38 @@ test("adding a shared file stops with both sources named and loses neither", () 
   rmSync(join(repo, sourceDir, "init.lua"));
   expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
   expect(read(target("init.lua"))).toBe("original\n");
+});
+
+// chezmoi before 2.68.0 deleted the whole source directory here.
+test.each(["init.lua", "lua", "."])("destroy and forget on shared %s leave the source tree intact", (name) => {
+  write(raw("lua/a.lua"), "a\n");
+  write(join(repo, "home/untracked-draft"), "draft\n");
+  expect(chezmoi("apply")).toMatchObject({ status: 0 });
+  const files = () => readdirSync(repo, { recursive: true }).map(String).sort();
+  const before = files();
+  for (const args of [["destroy", "--force"], ["destroy"], ["forget", "--force"]]) {
+    expect(chezmoi(...args, target(name)).output).toContain("external");
+    expect(files()).toEqual(before);
+  }
+  expect(read(target("lua/a.lua"))).toBe("a\n");
+});
+
+test("a shared file can move to an ordinary source with attributes", () => {
+  rmSync(raw("other.lua"));
+  write(join(repo, sourceDir, "executable_other.lua"), "ordinary\n");
+  expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
+  expect(read(target("other.lua"))).toBe("ordinary\n");
+  if (!windows) expect(statSync(target("other.lua")).mode & 0o111).not.toBe(0);
+});
+
+test("a stray create_empty_ file stops chezmoi until it is deleted", () => {
+  const stray = join(repo, sourceDir, "create_empty_");
+  write(stray, "merged\n");
+  const result = chezmoi("apply");
+  expect(result.output).toContain("create_empty_");
+  expect(result.status).not.toBe(0);
+  rmSync(stray);
+  expect(chezmoi("apply")).toMatchObject({ status: 0 });
 });
 
 test("file names and bytes deploy unchanged", () => {

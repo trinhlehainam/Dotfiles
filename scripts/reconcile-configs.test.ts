@@ -402,6 +402,21 @@ describe("reconcileTool (nvim)", () => {
     expect(await readFile(workspace.removeManifestPath)).toBe("");
   });
 
+  test("does not remove the target of a file that moved to an ordinary source", async () => {
+    const workspace = await createWorkspace();
+    for (const name of ["lua/run.sh", "lua/plain.lua", "lua/gone.lua"]) {
+      await writeFile(raw(workspace, name), "x\n");
+    }
+    await run(workspace);
+    await fs.rm(raw(workspace, "lua"), { recursive: true });
+    const ordinary = path.join(workspace.sourceStateRoot, "dot_config/nvim/lua");
+    await writeFile(path.join(ordinary, "private_executable_run.sh.tmpl"), "x\n");
+    await writeFile(path.join(ordinary, "plain.lua"), "x\n");
+    await writeFile(path.join(ordinary, "not_gone.lua"), "x\n");
+    await run(workspace);
+    expect(await readFile(workspace.removeManifestPath)).toBe(".config/nvim/lua/gone.lua\n");
+  });
+
   test("replaces earlier include wrappers and keeps every other file beside them", async () => {
     const workspace = await createWorkspace();
     await writeFile(raw(workspace, "init.lua"), "x\n");
