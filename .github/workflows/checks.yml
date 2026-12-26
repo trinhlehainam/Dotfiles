@@ -29,16 +29,28 @@ jobs:
           args: --check --verify home/.shared-configs/nvim home/dot_config/wezterm
 
   # chezmoi does not document the file URL form that the hook needs on Windows.
-  windows:
-    name: windows (chezmoi ${{ matrix.chezmoi }})
-    runs-on: windows-latest
+  shared-configs:
+    name: shared configs (${{ matrix.os }}, chezmoi ${{ matrix.chezmoi }})
+    runs-on: ${{ matrix.os }}-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - chezmoi: 2.68.0
+          - os: macos
+            chezmoi: 2.68.0
+            archive: chezmoi_2.68.0_darwin_arm64.tar.gz
+            sha256: a3b7fa8ea918fba1cbda690ff6d382ea7ea781df74cc388ae68de092d34eaea1
+          - os: windows
+            chezmoi: 2.68.0
+            archive: chezmoi_2.68.0_windows_amd64.zip
             sha256: b62ed5c250171f7296dd67dd268e078d334c0a21a935eb7d92d432905e9ba600
-          - chezmoi: 2.75.0
+          - os: macos
+            chezmoi: 2.75.0
+            archive: chezmoi_2.75.0_darwin_arm64.tar.gz
+            sha256: 685845cb4018e9c99c6ab3aa8d14bef095f2d3eef74daf18bf88001bd69de013
+          - os: windows
+            chezmoi: 2.75.0
+            archive: chezmoi_2.75.0_windows_amd64.zip
             sha256: ff4a64907b5070cc1015e1cd6f038e2b1241a44de9077ec6bf9524504e310870
     steps:
       - uses: actions/checkout@v6
@@ -49,10 +61,15 @@ jobs:
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/chezmoi" && cd "$RUNNER_TEMP/chezmoi"
-          curl -fsSLo chezmoi.zip https://github.com/twpayne/chezmoi/releases/download/v${{ matrix.chezmoi }}/chezmoi_${{ matrix.chezmoi }}_windows_amd64.zip
-          echo '${{ matrix.sha256 }}  chezmoi.zip' | sha256sum --check
-          "$SYSTEMROOT/System32/tar.exe" -xf chezmoi.zip
-          cygpath -w "$PWD" >> "$GITHUB_PATH"
+          curl -fsSLO https://github.com/twpayne/chezmoi/releases/download/v${{ matrix.chezmoi }}/${{ matrix.archive }}
+          echo '${{ matrix.sha256 }}  ${{ matrix.archive }}' | shasum -a 256 --check
+          if [ '${{ matrix.os }}' = windows ]; then
+            "$SYSTEMROOT/System32/tar.exe" -xf ${{ matrix.archive }}
+            cygpath -w "$PWD" >> "$GITHUB_PATH"
+          else
+            tar -xf ${{ matrix.archive }}
+            echo "$PWD" >> "$GITHUB_PATH"
+          fi
       - run: bun test scripts/reconcile-chezmoi.test.ts scripts/reconcile-configs.test.ts
 
   neovim:
