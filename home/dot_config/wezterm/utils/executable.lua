@@ -8,9 +8,9 @@
 ---
 ---Implementation notes:
 --- - On Windows, `PATH` is searched in Lua first because each `where.exe` process
----   costs hundreds of milliseconds. The search can only prove that a file exists:
----   WezTerm's `os.getenv('PATH')` comes from the registry and may differ from the
----   process `PATH`, so `where.exe` still decides everything else.
+---   costs hundreds of milliseconds. `os.getenv('PATH')` is the registry `PATH`
+---   that WezTerm launches programs with, so a file found there can be started.
+---   `where.exe` uses the older process `PATH` and still decides everything else.
 --- - Uses `wezterm.run_child_process` so checks are silent/non-interactive.
 --- - `wezterm.run_child_process` is not safe to call during module load (`require`).
 ---   Only call `M.exists()`/`M.first()` from `apply_to_config`, event handlers,
@@ -35,7 +35,7 @@ local ENOENT = 2
 ---Search the Windows `PATH` directories on the system drive.
 ---@param executable string
 ---@return boolean found
----@return boolean unreadable a match exists but cannot be opened, such as an app execution alias
+---@return boolean absent every directory was searched and none has the file
 local function find_on_windows_path(executable)
   local ok, path = pcall(os.getenv, 'PATH')
   -- Quotes can hide a `;`, and `where.exe` accepts patterns.
@@ -44,7 +44,7 @@ local function find_on_windows_path(executable)
   end
 
   local drive = (os.getenv('SystemDrive') or 'C:'):lower()
-  local unreadable = false
+  local absent = true
   for dir in path:gmatch('[^;]+') do
     -- Leave other drives and network paths to `where.exe`: an unreachable server
     -- blocks for seconds, and probing it here as well would double the wait.
@@ -54,17 +54,20 @@ local function find_on_windows_path(executable)
         file:close()
         return true, false
       end
-      unreadable = unreadable or code ~= ENOENT
+      -- App execution aliases exist but cannot be opened.
+      absent = absent and code == ENOENT
+    else
+      absent = false
     end
   end
 
-  return false, unreadable
+  return false, absent
 end
 
 ---Checks whether `executable` can be resolved from `PATH`.
 ---
----On Windows, searches `PATH` in Lua, then asks `where.exe /Q`. A negative answer
----is kept across reloads unless the search finds the executable later.
+---On Windows, searches `PATH` in Lua, then asks `where.exe /Q`. A negative
+---answer is kept across reloads only when the search covered all of `PATH`.
 ---On non-Windows, uses `sh -c "command -v ..."`.
 ---
 ---Result is cached for the lifetime of the config Lua state.
@@ -78,8 +81,8 @@ function M.exists(executable)
   local args = {}
   local missing_key = nil
   if platform.is_win then
-    local found, unreadable = find_on_windows_path(executable)
-    if not found and not unreadable then
+    local found, absent = find_on_windows_path(executable)
+    if absent then
       missing_key = 'missing_executable_' .. executable
     end
     if found or (missing_key and wezterm.GLOBAL[missing_key]) then

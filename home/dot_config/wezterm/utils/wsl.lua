@@ -175,56 +175,52 @@ local function find_default_wsl_domain(wsl_domains)
   return nil
 end
 
----@param listing string
----@param wsl_domains WslDomain[]
----@return boolean
-local function same_distros(listing, wsl_domains)
-  local known, count = {}, 0
-  for _, domain in ipairs(wsl_domains) do
-    known[domain.distribution or domain.name] = true
-  end
-
-  for name in listing:gmatch('[^\r\n]+') do
-    if not known[name] then
-      return false
+---Build the same list as `wezterm.default_wsl_domains()` from `wsl.exe -l -v`.
+---Ref: https://github.com/wezterm/wezterm/blob/main/config/src/wsl.rs
+---@param stdout string
+---@return WslDomain[] domains empty when the output is not a distro list
+local function parse_domains(stdout)
+  local domains = {}
+  local ok, listing = pcall(wezterm.utf16_to_utf8, stdout)
+  if ok and listing:find('^%s*NAME%s') then
+    for name in listing:gmatch('\n[* ] (%S+)') do
+      table.insert(domains, { name = 'WSL:' .. name, distribution = name, default_cwd = '~' })
     end
-    count = count + 1
   end
-
-  return count == #wsl_domains
+  return domains
 end
 
+local REFRESH_EXPIRY_SECONDS = 300
+
 ---Check for added or removed distros without blocking the GUI, and reload the
----config when the list changed. Failures keep the current list.
+---config when the list changed. Failures keep the last good list.
 local function refresh_domains()
   local state = wezterm.GLOBAL
-  -- A hung `wsl.exe` leaves this set, so reloads do not pile up more of them.
-  if state.wsl_refreshing then
+  local started = os.time()
+  -- Reloads share one `wsl.exe` until it exits or has hung for long enough.
+  if state.wsl_refresh and started - state.wsl_refresh < REFRESH_EXPIRY_SECONDS then
     return
   end
 
-  state.wsl_refreshing = true
-  local ok, success, stdout = pcall(wezterm.run_child_process, { 'wsl.exe', '--list', '--quiet' })
-  state.wsl_refreshing = false
-  if not ok or not success or stdout == '' then
+  state.wsl_refresh = started
+  local ok, success, stdout = pcall(wezterm.run_child_process, { 'wsl.exe', '-l', '-v' })
+  if state.wsl_refresh ~= started then
+    return -- expired; a newer check has taken over
+  end
+  state.wsl_refresh = nil
+
+  local domains = ok and success and parse_domains(stdout) or {}
+  if #domains == 0 then
     return
   end
 
-  local decoded, listing = pcall(wezterm.utf16_to_utf8, stdout)
-  if not decoded then
-    return
+  local current = cached_domains or {}
+  local changed = #domains ~= #current
+  for i, domain in ipairs(domains) do
+    changed = changed or domain.name ~= current[i].name
   end
-
-  -- Only the first listing is compared with the domains. WezTerm may leave some
-  -- distros out of them, which would otherwise reload the config forever.
-  local previous = state.wsl_listing
-  state.wsl_listing = listing
-  local unchanged = previous == listing
-  if not previous then
-    unchanged = same_distros(listing, cached_domains or {})
-  end
-  if not unchanged then
-    state.wsl_domains = nil
+  if changed then
+    state.wsl_domains = wezterm.json_encode(domains)
     wezterm.reload_configuration()
   end
 end
@@ -252,9 +248,7 @@ function M.domains()
     end
   end
 
-  if #cached_domains > 0 then
-    wezterm.time.call_after(1, refresh_domains)
-  end
+  wezterm.time.call_after(1, refresh_domains)
   return cached_domains
 end
 
