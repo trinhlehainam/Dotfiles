@@ -101,6 +101,11 @@ if (Test-Command eza)
 	{
 		eza -alF --icons
 	}
+	# --git reads the status of the whole repository, so only llg and ltg use it.
+	function Invoke-Eza-alF-git
+	{
+		eza -alF --git --icons
+	}
 	function Invoke-Eza-aF
 	{
 		eza -aF --icons
@@ -111,14 +116,20 @@ if (Test-Command eza)
 	}
 	function Invoke-Eza-tree
 	{
+		eza -alF --tree --level=2 --icons
+	}
+	function Invoke-Eza-tree-git
+	{
 		eza -alF --tree --level=2 --git --icons
 	}
 	# https://serverfault.com/a/452663
 	Set-Alias -Name ls -Value Invoke-Eza -Option AllScope
 	Set-Alias -Name ll -Value Invoke-Eza-alF
+	Set-Alias -Name llg -Value Invoke-Eza-alF-git
 	Set-Alias -Name la -Value Invoke-Eza-aF
 	Set-Alias -Name l -Value Invoke-Eza-F
 	Set-Alias -Name lt -Value Invoke-Eza-tree
+	Set-Alias -Name ltg -Value Invoke-Eza-tree-git
 }
 
 if (Test-Command bat)
