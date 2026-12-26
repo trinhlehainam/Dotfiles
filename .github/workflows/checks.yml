@@ -41,7 +41,7 @@ jobs:
           mkdir "$RUNNER_TEMP/chezmoi" && cd "$RUNNER_TEMP/chezmoi"
           curl -fsSLo chezmoi.zip https://github.com/twpayne/chezmoi/releases/download/v2.68.0/chezmoi_2.68.0_windows_amd64.zip
           echo 'b62ed5c250171f7296dd67dd268e078d334c0a21a935eb7d92d432905e9ba600  chezmoi.zip' | sha256sum --check
-          unzip -q chezmoi.zip
+          "$SYSTEMROOT/System32/tar.exe" -xf chezmoi.zip
           cygpath -w "$PWD" >> "$GITHUB_PATH"
       - run: bun test scripts/reconcile-chezmoi.test.ts scripts/reconcile-configs.test.ts
 
