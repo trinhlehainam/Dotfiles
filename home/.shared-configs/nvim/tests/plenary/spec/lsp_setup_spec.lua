@@ -185,6 +185,7 @@ describe('LSP server setup', function()
     local root = h.mktemp_root(base, 'parent')
     local other = h.mktemp_root(base, 'other')
     local example = vim.g.project_settings_test_repo_root .. '/doc/examples/php-worktrees.json'
+    assert.equals(1, vim.fn.filereadable(example), example)
     h.write_file(
       h.join(root, '.vscode', 'settings.json'),
       table.concat(vim.fn.readfile(example), '\n')
@@ -196,7 +197,7 @@ describe('LSP server setup', function()
     local settings = received.settings.intelephense
     assert.is_true(vim.tbl_contains(settings.files.exclude, 'worktrees/**'))
     assert.is_true(settings.codeLens.references.enable)
-    local sibling = start_client('intelephense', { root_dir = other })
+    local _, sibling = start_client('intelephense', { root_dir = other })
     assert.is_nil((sibling.settings.intelephense.files or {}).exclude)
   end)
 
