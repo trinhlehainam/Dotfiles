@@ -112,5 +112,13 @@ return {
         provider = 'snacks', -- "snacks | telescope | fzf-lua | ui-select"
       },
     },
+    user_providers = {
+      {
+        name = 'dotfiles.reuse',
+        register = function(app)
+          require('features.laravel_reuse').register(app)
+        end,
+      },
+    },
   },
 }
