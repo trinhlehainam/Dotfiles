@@ -1,4 +1,4 @@
-.PHONY: test test-nvim test-wezterm test-tmux test-ci test-tool-install test-plugin-load
+.PHONY: test test-nvim test-wezterm test-tmux test-ci test-ci-summary test-tool-install test-plugin-load
 
 # A terminal inside Neovim inherits the parent RPC address in $NVIM.
 NVIM = nvim
@@ -34,6 +34,9 @@ test-tmux:
 
 test-ci:
 	sh tests/run-ci.sh
+
+test-ci-summary:
+	@sh tests/run-ci-summary.sh
 
 # Opt-in: real downloads and compilation, with disposable XDG directories.
 test-tool-install:

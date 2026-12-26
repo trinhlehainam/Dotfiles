@@ -28,6 +28,12 @@ The check copies the data and lock to a temporary directory. It redirects absolu
 
 Source and setup errors and error-level notifications fail the check. It collects callbacks for one second after loading, then reports results before shutdown. Shutdown, later callbacks, interactive UI, normal lazy-load triggers, VS Code and filetype- or project-specific actions need separate checks. Run `make test-ci` separately for the pinned suite.
 
+## Short feedback during development
+
+While editing, use `make test-nvim SPEC=tests/plenary/spec/project_detection_spec.lua` with the relevant spec and installed plugins. For a full check, `make test-ci-summary` runs the same pinned suite as `make test-ci`. It prints the log path before starting, then a pass summary or the last 30 lines on failure. The complete log stays in `TMPDIR` (default `/tmp`) so you can inspect warnings or share the result without rerunning the suite.
+
+For a change that needs both Neovim versions, run them one at a time on a memory-constrained host. Run startup benchmarks separately from the suite and other CPU-heavy tasks.
+
 ## Compatibility pins
 
 - `barbar.nvim` is pinned to `337ecfadb8bf005050990bf2f624dc4fc828dabd` for its guard around `BufModifiedSet`. Return to a version range once a release tag includes the guard. On 0.13 the spec defers redraws from `OptionSet` for `modified` so a hidden edit keeps the visible buffer highlighted. Running `:BarbarDisable` and then `:BarbarEnable` resets this workaround until the next Neovim start. Remove the delay once upstream handles hidden edits correctly. [Pinned event handling](https://github.com/romgrk/barbar.nvim/blob/337ecfadb8bf005050990bf2f624dc4fc828dabd/lua/barbar/events.lua#L196-L213)
