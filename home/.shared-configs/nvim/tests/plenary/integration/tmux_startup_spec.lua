@@ -1,0 +1,75 @@
+describe('tmux plugin startup', function()
+  local repo_home = vim.fn.fnamemodify(vim.g.project_settings_test_repo_root, ':h:h')
+  local home
+
+  local function tmux(...)
+    local env = { HOME = home, XDG_CONFIG_HOME = home, TMUX = '' }
+    local command = { 'tmux', '-S', home .. '/tmux.sock', ... }
+    return vim.system(command, { env = env, text = true, timeout = 5000 }):wait()
+  end
+
+  local function runs()
+    local file = home .. '/runs'
+    return vim.fn.filereadable(file) == 1 and #vim.fn.readfile(file) or 0
+  end
+
+  before_each(function()
+    home = vim.fn.tempname()
+    local tpm = home .. '/.tmux/plugins/tpm'
+    vim.fn.mkdir(tpm, 'p')
+    -- A revived server reads this file again, so -f would hide the failure.
+    vim.fn.writefile(vim.fn.readfile(repo_home .. '/dot_tmux.conf'), home .. '/.tmux.conf')
+    -- Like TPM, call start-server from a child script. Stop after three runs so a
+    -- regression cannot keep reviving servers.
+    vim.fn.writefile({
+      '#!/usr/bin/env bash',
+      'echo run >> "$HOME/runs"',
+      '[ "$(wc -l < "$HOME/runs")" -lt 3 ] || exit 0',
+      'while [ ! -e "$HOME/continue" ]; do sleep 0.05; done',
+      '"${BASH_SOURCE[0]}-child"',
+      'touch "$HOME/finished"',
+    }, tpm .. '/tpm')
+    vim.fn.writefile({
+      '#!/usr/bin/env bash',
+      'tmux start-server\\; set-option -g @loaded yes',
+    }, tpm .. '/tpm-child')
+    vim.fn.setfperm(tpm .. '/tpm', 'rwxr-xr-x')
+    vim.fn.setfperm(tpm .. '/tpm-child', 'rwxr-xr-x')
+  end)
+
+  after_each(function()
+    vim.fn.writefile({}, home .. '/continue')
+    tmux('kill-server')
+    vim.fn.delete(home, 'rf')
+  end)
+
+  local function start()
+    -- The plugin manager waits for a file, so this returns only if it runs in the background.
+    local result = tmux('new-session', '-d', 'sleep 300')
+    assert.equals(0, result.code, result.stderr)
+    assert.is_true(vim.wait(5000, function()
+      return runs() == 1
+    end, 20))
+  end
+
+  local function finish()
+    vim.fn.writefile({}, home .. '/continue')
+    assert.is_true(vim.wait(5000, function()
+      return vim.fn.filereadable(home .. '/finished') == 1
+    end, 20))
+  end
+
+  it('opens the first window before plugins finish loading', function()
+    start()
+    finish()
+    assert.equals('yes', vim.trim(tmux('show-options', '-gv', '@loaded').stdout))
+  end)
+
+  it('does not revive a server that exits while plugins load', function()
+    start()
+    assert.equals(0, tmux('kill-server').code)
+    finish()
+    vim.wait(300)
+    assert.equals(1, runs())
+  end)
+end)
