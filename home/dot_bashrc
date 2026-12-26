@@ -222,11 +222,16 @@ __wezterm_update_tmux() {
 	fi
 }
 __wezterm_update_tmux
-if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
-	PROMPT_COMMAND+=(__wezterm_update_tmux)
-else
-	PROMPT_COMMAND="${PROMPT_COMMAND-}"$'\n__wezterm_update_tmux'
+# A reload can leave existing array elements in place. Match whole hook lines.
+printf -v __wezterm_hooks '\n%s\n' "${PROMPT_COMMAND[@]-}"
+if [[ $__wezterm_hooks != *$'\n__wezterm_update_tmux\n'* ]]; then
+	if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
+		PROMPT_COMMAND+=(__wezterm_update_tmux)
+	else
+		PROMPT_COMMAND="${PROMPT_COMMAND-}"$'\n__wezterm_update_tmux'
+	fi
 fi
+unset __wezterm_hooks
 
 eval "$(zoxide init bash)"
 # fnm
