@@ -247,7 +247,8 @@ test.skipIf(!zsh)("fnm, uv and uvx completions are generated once, on first use"
     }
     const overrides = { ZSH_TEST_LOG: log };
     writeFileSync(log, "");
-    f.run('[[ $_comps[fnm] == _fnm && $_comps[uv] == _uv && $_comps[uvx] == _uvx ]] || exit 1', false, overrides);
+    const registered = f.run('[[ $_comps[fnm] == _fnm && $_comps[uv] == _uv && $_comps[uvx] == _uvx ]]', false, overrides);
+    expect(registered.code).toBe(0);
     expect(readFileSync(log, "utf8")).toBe("");
     const used = f.run('for tool in fnm uv uvx; do _$tool "a b"; _$tool again; done', false, overrides);
     expect(used.output).toContain("fnm:a b\nfnm:again\nuv:a b\nuv:again\nuvx:a b\nuvx:again\n");
