@@ -16,6 +16,8 @@ Use Neovim filetype names in editor blocks, such as `[php]`. Check a buffer with
 
 Tool lists extend globally configured tools. Use `args` to replace arguments or `args_append` to add them. Filetype settings override tooling defaults. Disabling `format_on_save` in tooling disables automatic formatting even when the editor enables it. In the examples PHP uses four spaces, formats on demand and lints on save.
 
+Formatters run before the file is written and have 500 ms. PHP, Blade and C# formatters are slower, so they run just after the save and write the file a second time. If you edit, close or externally change the file before they finish, it stays as saved until the next save. When you quit, Neovim waits up to three seconds for them.
+
 After editing the files, run `:ProjectSettingsReload`. Restart the affected LSP client with `:lsp restart`. Inspect the buffer with `:setlocal expandtab? tabstop? shiftwidth? softtabstop?`, `:ConformInfo` or `:Codesettings show`. Configuration warnings appear in `:messages`. With several workspaces open, attaching a buffer can send its `lua_ls` or `jsonls` settings to every running client with that server name.
 
 For Xdebug, match the port to your server and map its source directory to your local workspace. Start Neovim in the workspace root or run `:tcd /path/to/workspace`. Open a PHP file, press F5 and choose **Listen for Xdebug**. [PHP adapter settings](https://github.com/xdebug/vscode-php-debug#supported-launchjson-settings)
