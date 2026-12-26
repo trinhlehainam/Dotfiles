@@ -52,6 +52,17 @@ describe('tmux plugin startup', function()
     end, 20))
   end
 
+  local function attach()
+    local client = vim.fn.jobstart({ 'tmux', '-S', home .. '/tmux.sock', 'attach' }, {
+      pty = true,
+      env = { HOME = home, TMUX = '', TERM = 'xterm-256color' },
+    })
+    assert.is_true(vim.wait(5000, function()
+      return vim.trim(tmux('list-clients').stdout) ~= ''
+    end, 20))
+    return client
+  end
+
   local function finish()
     vim.fn.writefile({}, home .. '/continue')
     assert.is_true(vim.wait(5000, function()
@@ -73,16 +84,39 @@ describe('tmux plugin startup', function()
     assert.equals(1, runs())
   end)
 
+  it('opens the session picker while plugins are still loading', function()
+    local sessionx = home .. '/.tmux/plugins/tmux-sessionx'
+    vim.fn.mkdir(sessionx .. '/scripts', 'p')
+    vim.fn.writefile({ '#!/bin/sh', 'touch "$HOME/loaded"' }, sessionx .. '/sessionx.tmux')
+    vim.fn.writefile(
+      { '#!/bin/sh', '[ -e "$HOME/loaded" ] && touch "$HOME/opened"' },
+      sessionx .. '/scripts/sessionx.sh'
+    )
+    vim.fn.setfperm(sessionx .. '/sessionx.tmux', 'rwxr-xr-x')
+    vim.fn.setfperm(sessionx .. '/scripts/sessionx.sh', 'rwxr-xr-x')
+    start()
+    local client = attach()
+    vim.fn.chansend(client, '\1o')
+    local opened = vim.wait(5000, function()
+      return vim.fn.filereadable(home .. '/opened') == 1
+    end, 20)
+    vim.fn.jobstop(client)
+    assert.is_true(opened)
+  end)
+
+  it('themes the first window when plugins use the XDG path', function()
+    local theme = home .. '/.config/tmux/plugins/tmux'
+    vim.fn.mkdir(theme, 'p')
+    vim.fn.writefile({ 'set -g @theme_options yes' }, theme .. '/catppuccin_options_tmux.conf')
+    vim.fn.writefile({ 'set -gF @theme "#{@theme_options}"' }, theme .. '/catppuccin_tmux.conf')
+    start()
+    assert.equals('yes', vim.trim(tmux('show-options', '-gqv', '@theme').stdout))
+  end)
+
   it('reports a missing plugin manager on reload without covering the pane', function()
     vim.fn.delete(home .. '/.tmux/plugins/tpm/tpm')
     assert.equals(0, tmux('new-session', '-d', 'sleep 300').code)
-    local client = vim.fn.jobstart({ 'tmux', '-S', home .. '/tmux.sock', 'attach' }, {
-      pty = true,
-      env = { HOME = home, TMUX = '', TERM = 'xterm-256color' },
-    })
-    assert.is_true(vim.wait(5000, function()
-      return vim.trim(tmux('list-clients').stdout) ~= ''
-    end, 20))
+    local client = attach()
     tmux('source-file', home .. '/.tmux.conf')
     local reported = vim.wait(5000, function()
       return tmux('show-messages').stdout:find('TPM failed to load (exit status 127)', 1, true)
