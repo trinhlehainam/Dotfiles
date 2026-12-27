@@ -3,12 +3,13 @@
 
 -- Snacks sizes wrapped rows by dividing the line's display width by the
 -- window width. Neovim leaves a cell unused when a wide glyph won't fit.
--- Make just those breaks explicit in the popup, keeping history untouched.
-local function notification_line(line, width)
+-- Account for that cell in the popup, keeping history untouched.
+local function notification_line(line, width, tabstop)
   if line == '' then
     return ' ' -- An empty line would count as zero rows.
   end
-  if not line:find('[\128-\255]') or vim.fn.strdisplaywidth(line) <= width then
+  local tabs = line:find('\t', 1, true)
+  if not tabs and (not line:find('[\128-\255]') or vim.fn.strdisplaywidth(line) <= width) then
     return line
   end
   local chars = vim.fn.split(line, [[\zs]])
@@ -16,11 +17,15 @@ local function notification_line(line, width)
   for i, char in ipairs(chars) do
     local cells = vim.api.nvim_strwidth(char)
     if char == '\t' then
-      -- Tab stops count from the last hard break, even across soft wraps.
-      cells = vim.fn.strdisplaywidth(char, col)
+      -- Snacks measures in the sending buffer, which can have different tab
+      -- stops. Expand at the popup's current display column.
+      cells = tabstop - col % tabstop
+      chars[i] = (' '):rep(cells)
     elseif cells == 2 and col % width == width - 1 then
-      chars[i] = '\n' .. char
-      col = 0
+      -- A hard break can shrink the popup by one column. Fill the spare
+      -- cell instead when tab alignment depends on keeping the full width.
+      chars[i] = (tabs and ' ' or '\n') .. char
+      col = col + 1 -- Native wrapping counts the spare cell toward the next tab.
     end
     col = col + cells
   end
@@ -86,8 +91,9 @@ return {
         local max = ctx.notifier.opts.width.max
         local width = math.max(1, math.floor(max < 1 and vim.o.columns * max or max))
         local lines = vim.split(notif.msg, '\n', { plain = true })
+        local tabstop = vim.bo[buf].tabstop
         for i, line in ipairs(lines) do
-          lines[i] = notification_line(line, width)
+          lines[i] = notification_line(line, width, tabstop)
         end
         local display = vim.tbl_extend('force', notif, { msg = table.concat(lines, '\n') })
         ctx.notifier:get_render('compact')(buf, display, ctx)
