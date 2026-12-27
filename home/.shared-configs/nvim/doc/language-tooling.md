@@ -34,3 +34,19 @@ If another Neovim instance is installing the tool, let it finish and reopen the 
 On an existing install, back up your `lazy-lock.json` before applying plugin pin changes. Run `:Lazy update <plugin>` for each changed pin. Check that the updated lock records the intended revisions and that no unrelated entry changed before running `:Lazy restore`. Reinstalling from an old lock can bring back the previous revisions. [Compatibility pins](../tests/README.md#compatibility-pins)
 
 If your checkouts still use the old Mason and Mini URLs, save any local changes in those two plugin directories first. Run `:Lazy restore mason.nvim mini.nvim` to reinstall them once from `mason-org/mason.nvim` and `nvim-mini/mini.nvim` at the revisions in your lockfile. Mason keeps installed tools separately under `stdpath('data')/mason`.
+
+## Test discovery
+
+The first `:Neotest` command reads every test file in the project, so the summary and suite totals are complete. It skips Composer's `vendor` folder. Neotest then lists no package tests, although running the project root still passes that folder to PHPUnit. Run your `tests` folder instead.
+
+In a large project you can turn discovery off to get the first result sooner. Run this from the project root before the first `:Neotest` command of the session. Do not use it for Rust or Plenary projects.
+
+```vim
+:lua require('neotest').setup_project(vim.fn.getcwd(), { discovery = { enabled = false } })
+```
+
+Neotest then knows only the test files you have opened:
+
+- A folder or suite run can look green while a test in an unopened file failed. Check `:Neotest output-panel`.
+- A folder without an open test file reports `No tests found`.
+- The first `:Neotest run` may do nothing. Run it again.

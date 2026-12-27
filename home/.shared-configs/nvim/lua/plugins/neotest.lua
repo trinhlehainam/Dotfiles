@@ -21,6 +21,14 @@ return {
     vim.list_extend(adapters, require('configs.lsp').get_neotest_adapters())
     require('neotest').setup({
       adapters = adapters,
+      discovery = {
+        -- Composer packages ship thousands of folders and their own tests. Check for its autoloader so
+        -- a project's own `vendor` folder, such as tests/vendor, is still scanned.
+        filter_dir = function(name, rel_path, root)
+          return name ~= 'vendor'
+            or not vim.uv.fs_stat(vim.fs.joinpath(root, rel_path, 'autoload.php'))
+        end,
+      },
     })
   end,
 }
