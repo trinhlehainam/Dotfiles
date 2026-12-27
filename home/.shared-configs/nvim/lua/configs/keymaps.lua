@@ -24,7 +24,17 @@ vim.keymap.set('i', 'jk', '<Esc>', opts.nore)
 
 -- Jump to a matching delimiter without leaving insert mode.
 -- Example: te|xt(some) becomes text(|some).
-vim.keymap.set('i', '<C-e>', '<C-o>%<C-o>%<Right>', opts.nore)
+vim.keymap.set('i', '<C-e>', function()
+  -- Ctrl-O starts at the insertion column. If the previous character is
+  -- already a delimiter, jumping again would skip to the next one.
+  local before = vim.api.nvim_get_current_line():sub(1, vim.fn.col('.') - 1)
+  for delimiter in vim.bo.matchpairs:gmatch('[^,:]+') do
+    if vim.endswith(before, delimiter) then
+      return ''
+    end
+  end
+  return '<C-o>%<C-o>%<Right>'
+end, { expr = true, silent = true })
 
 -- Prefer smart-splits for terminal navigation when available.
 local function set_terminal_keymaps()

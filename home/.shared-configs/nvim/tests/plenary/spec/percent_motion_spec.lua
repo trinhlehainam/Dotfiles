@@ -30,6 +30,41 @@ describe('% with Tree-sitter highlighting', function()
     assert.same({ 3, 0 }, press('%', 'lua', { 'if x then', '  y()', 'end' }, { 1, 0 }))
   end)
 
+  it('finishes a manual Ctrl-O motion before Insert mode resumes', function()
+    local keys = vim.api.nvim_replace_termcodes('i<C-o>%X<Esc>', true, false, true)
+    press(keys, 'lua', { 'text(some)' }, { 1, 2 })
+    assert.equals('text(someX)', vim.api.nvim_get_current_line())
+    press(keys, 'lua', { 'plain' }, { 1, 2 })
+    assert.equals('plXain', vim.api.nvim_get_current_line())
+  end)
+
+  it('honors a count for a manual Ctrl-O percent motion', function()
+    local keys = vim.api.nvim_replace_termcodes('i<C-o>50%X<Esc>', true, false, true)
+    press(keys, 'lua', { 'a', 'b', 'c', 'd' }, { 1, 0 })
+    assert.same({ 'a', 'Xb', 'c', 'd' }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+  end)
+
+  it('keeps Insert mode and lands just inside the delimiter with Ctrl-E', function()
+    require('configs.keymaps')
+    for _, case in ipairs({
+      { 'te|xt(some)', 'text(Xsome)' },
+      { 'text|(some)', 'text(Xsome)' },
+      { 'text(|some)', 'text(Xsome)' },
+      { '|(some)', '(Xsome)' },
+      { '(|)', '(X)' },
+      { '日本(|語)', '日本(X語)' },
+      { 'text(some)|', 'text(some)X' },
+      { 'plain|', 'plainX' },
+      { '|plain', 'Xplain' },
+    }) do
+      local before, after = case[1]:match('^(.-)|(.*)$')
+      local insert = after == '' and 'A' or 'i'
+      local keys = vim.api.nvim_replace_termcodes(insert .. '<C-e>X<Esc>', true, false, true)
+      press(keys, 'lua', { before .. after }, { 1, #before })
+      assert.equals(case[2], vim.api.nvim_get_current_line(), case[1])
+    end
+  end)
+
   it('skips quoted brackets that matchit would stop at', function()
     assert.same({ 1, 17 }, press('%', 'vim', { "let d = {'a': '}'}" }, { 1, 8 }))
     assert.same({ 1, 14 }, press('%', 'markdown', { '(see ":)" here)' }, { 1, 0 }))

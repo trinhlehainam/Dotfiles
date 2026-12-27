@@ -132,8 +132,14 @@ vim.keymap.set('n', '%', function()
     end
     vim.fn.winrestview(view)
   end
-  -- As if typed, so that a failed jump still stops a running macro. :normal would hide it.
-  vim.api.nvim_feedkeys((count > 0 and count or '') .. '%', 'ni', false)
+  local keys = (count > 0 and count or '') .. '%'
+  if vim.fn.mode(1):find('^ni') then
+    -- After Ctrl-O, queued keys would be inserted as text when Insert mode resumes.
+    vim.cmd.normal({ args = { keys }, bang = true })
+  else
+    -- As if typed, so a failed jump still stops a running macro. :normal would hide it.
+    vim.api.nvim_feedkeys(keys, 'ni', false)
+  end
 end, { desc = 'Jump to the matching bracket, keyword or tag' })
 
 -- ============================================================================
