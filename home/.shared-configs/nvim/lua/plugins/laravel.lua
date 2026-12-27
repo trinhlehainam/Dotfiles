@@ -1,6 +1,7 @@
 -- https://adalessa.github.io/laravel-nvim-docs/docs/getting-started/
 return {
   'adalessa/laravel.nvim',
+  commit = 'a50d0e9e846841a8c24dc517a66286031ec5ac90', -- features/laravel_reuse.lua was tested with this revision.
   dependencies = {
     'MunifTanjim/nui.nvim',
     'nvim-lua/plenary.nvim',

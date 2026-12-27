@@ -46,6 +46,7 @@ For a change that needs both Neovim versions, run them one at a time on a memory
 
 ## Compatibility pins
 
+- `laravel.nvim` is pinned to `a50d0e9e846841a8c24dc517a66286031ec5ac90`, the revision that `features/laravel_reuse.lua` was tested with. That file keeps the view list and override signs between buffer switches. If a newer revision differs, the plugin's own code runs instead and only the saving is lost. Remove the file and the pin once upstream shares its views loader and keeps the signs of an unchanged class.
 - `barbar.nvim` is pinned to `337ecfadb8bf005050990bf2f624dc4fc828dabd` for its guard around `BufModifiedSet`. Return to a version range once a release tag includes the guard. On 0.13 the spec defers redraws from `OptionSet` for `modified` so a hidden edit keeps the visible buffer highlighted. Running `:BarbarDisable` and then `:BarbarEnable` resets this workaround until the next Neovim start. Remove the delay once upstream handles hidden edits correctly. [Pinned event handling](https://github.com/romgrk/barbar.nvim/blob/337ecfadb8bf005050990bf2f624dc4fc828dabd/lua/barbar/events.lua#L196-L213)
 
 Update the plugin spec's `commit` and its entry in `tests/plugins.lock` together. Run `make test-ci` and `make test-plugin-load` on both builds. [Updating an existing install](../doc/language-tooling.md)

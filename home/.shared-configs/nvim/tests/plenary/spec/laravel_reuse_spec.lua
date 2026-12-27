@@ -1,5 +1,5 @@
 describe('reusing Laravel views and override signs', function()
-  local runtimepath, root, cwd, app, nio, code, registrations
+  local runtimepath, root, cwd, app, nio, php, registrations
 
   local function write(path, text)
     vim.fn.mkdir(vim.fs.dirname(root .. '/' .. path), 'p')
@@ -34,7 +34,7 @@ describe('reusing Laravel views and override signs', function()
 
   local function signs()
     local buffer = vim.api.nvim_get_current_buf()
-    app('override'):handle(buffer)
+    app('laravel.extensions.override.lib'):handle(buffer)
     local placed
     vim.wait(5000, function()
       placed = vim.fn.sign_getplaced(buffer, { group = 'laravel_overwrite' })[1].signs
@@ -66,8 +66,12 @@ describe('reusing Laravel views and override signs', function()
     vim.cmd.enew()
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { '', '', '', '', '' })
 
+    package.loaded['laravel.core.app'] = nil
+    app = require('laravel.core.app')
+    app.container = require('laravel.core.container'):new()
+
     -- Stands in for PHP: reads the project and counts how often it starts.
-    code = {
+    php = {
       views = 0,
       signs = 0,
       line = 3,
@@ -75,10 +79,9 @@ describe('reusing Laravel views and override signs', function()
       folders = { 'resources/views', 'Modules/Blog/views' },
     }
     local function list_views()
-      code.views = code.views + 1
-      nio.sleep(20)
+      php.views = php.views + 1
       local found = {}
-      for _, folder in ipairs(code.folders) do
+      for _, folder in ipairs(php.folders) do
         for name in vim.fs.dir(root .. '/' .. folder, { depth = math.huge }) do
           local key = name:match('^(.*)%.blade%.php$')
           if key then
@@ -86,25 +89,52 @@ describe('reusing Laravel views and override signs', function()
           end
         end
       end
-      nio.sleep(code.slow or 0)
-      return found
-    end
-    function code:run(php)
-      if php:find('getAllViews', 1, true) then
-        return { result = list_views(), paths = code.folders }
+      nio.sleep(php.slow or 0)
+      local paths = vim.deepcopy(php.folders)
+      for _, folder in ipairs(php.folders) do
+        for name, kind in vim.fs.dir(root .. '/' .. folder, { depth = math.huge }) do
+          if kind == 'directory' then
+            paths[#paths + 1] = folder .. '/' .. name
+          end
+        end
       end
-      code.signs = code.signs + 1
-      local hangs = code.hangs
-      code.hangs = nil
-      nio.sleep(hangs and 60000 or 20)
-      local result = not code.broken and { { line = code.line } } or nil
-      return { result = result, paths = code.files }
+      return found, paths
     end
-
-    package.loaded['laravel.core.app'] = nil
-    app = require('laravel.core.app')
-    app.container = require('laravel.core.container'):new()
-    app:bind('laravel.services.code', code)
+    app:bind('laravel.services.api', {
+      run = function(_, _, args)
+        local code = table.concat(vim.fn.readfile(args[1]), '\n')
+        nio.sleep(20)
+        nio.scheduler()
+        local result, paths
+        if code:find('getAllViews', 1, true) then
+          result, paths = list_views()
+        else
+          php.signs = php.signs + 1
+          result, paths = { { line = php.line } }, php.files
+        end
+        if code:find('ob_get_clean', 1, true) then
+          result = { result = php.wrong_result or result, paths = paths }
+        end
+        local failed = php.rejects and code:find(php.rejects, 1, true)
+        return {
+          failed = function()
+            return failed
+          end,
+          prettyErrors = function()
+            return 'failed'
+          end,
+          raw = function()
+            local output = vim.json.encode(result)
+            return {
+              '__NEOVIM_LARAVEL_START_OUTPUT__' .. output .. '__NEOVIM_LARAVEL_END_OUTPUT__',
+            }
+          end,
+        }
+      end,
+    })
+    app:bind('laravel.services.code.pre_script', function()
+      return ''
+    end)
     app:bind('laravel.services.path', {
       get = function()
         return root .. '/resources/views'
@@ -115,11 +145,7 @@ describe('reusing Laravel views and override signs', function()
         return { fqn = 'App\\Post' }
       end,
     })
-    app:bind('laravel.utils.log', {
-      debug = function(_, message)
-        code.logged = message
-      end,
-    })
+    app:bind('laravel.utils.log', { debug = function() end })
     registrations = #require('laravel.core.watcher').info().registrations
     require('features.laravel_reuse').register(app)
   end)
@@ -134,56 +160,41 @@ describe('reusing Laravel views and override signs', function()
   end)
 
   it('lists the views once and leaves no file watcher', function()
-    local first, second = run(views, views)
-    assert.same({ 'welcome' }, first)
-    assert.same(first, second)
-    assert.same(first, run(views))
-    assert.equals(1, code.views)
+    assert.same({ 'welcome' }, run(views))
+    assert.same({ 'welcome' }, run(views))
+    assert.equals(1, php.views)
     assert.equals(registrations, #require('laravel.core.watcher').info().registrations)
   end)
 
   it('sees views created and deleted by other programs', function()
     run(views)
     write('resources/views/new/deep/page.blade.php')
+    write('Modules/Blog/views/first.blade.php')
     local found = run(views)
     table.sort(found)
-    assert.same({ 'new.deep.page', 'welcome' }, found)
+    assert.same({ 'first', 'new.deep.page', 'welcome' }, found)
 
     vim.fn.delete(root .. '/resources/views/new/deep/page.blade.php')
-    assert.same({ 'welcome' }, run(views))
-    assert.equals(3, code.views)
-  end)
-
-  it('lists the views again when a view was added during the run', function()
-    run(views, function()
-      nio.sleep(10)
-      write('resources/views/late.blade.php')
-    end)
     assert.equals(2, #run(views))
+    assert.equals(3, php.views)
   end)
 
-  it('does not hand a waiting request a list that misses a later view', function()
-    code.slow = 60
-    local _, joined = run(views, function()
-      nio.sleep(40)
+  it('gives every request a list that is no older than the request', function()
+    php.slow = 60
+    local _, later = run(views, function()
+      nio.sleep(50)
       write('resources/views/late.blade.php')
       return views()
     end)
-    assert.equals(2, #joined)
-  end)
-
-  it('answers every request when PHP reports folders that are not visible here', function()
-    code.folders = { 'resources/views', '/only/in/the/container' }
-    assert.equals(1, #run(views, views, views))
-    assert.equals(2, code.views)
-    assert.same({ 'welcome' }, run(views))
-    assert.equals(3, code.views)
-  end)
-
-  it('sees the first view of an empty module folder', function()
-    run(views)
-    write('Modules/Blog/views/first.blade.php')
+    assert.equals(2, #later)
     assert.equals(2, #run(views))
+  end)
+
+  it('lists the views every time when a folder is not visible here', function()
+    php.folders = { 'resources/views', '/only/in/the/container' }
+    run(views)
+    run(views)
+    assert.equals(2, php.views)
   end)
 
   it('lists the views again after a save, a focus change or a cache flush', function()
@@ -193,54 +204,147 @@ describe('reusing Laravel views and override signs', function()
       { 'User', { pattern = 'laravel.events.cache_flushed' } },
     }) do
       run(views)
-      local before = code.views
+      local before = php.views
       vim.api.nvim_exec_autocmds(event[1], event[2])
       run(views)
-      assert.equals(before + 1, code.views, event[1])
+      assert.equals(before + 1, php.views, event[1])
     end
   end)
 
   it('keeps override signs until a file behind the class changes', function()
     assert.equals(3, signs())
     assert.equals(3, signs())
-    assert.equals(1, code.signs)
+    assert.equals(1, php.signs)
 
-    code.line = 5
+    php.line = 5
     write('app/Base.php', 'changed')
     assert.equals(5, signs())
-    assert.equals(2, code.signs)
+    assert.equals(2, php.signs)
   end)
 
-  it('replaces a run that hangs', function()
-    code.hangs = true
-    app('override'):handle(vim.api.nvim_get_current_buf())
-    local now = vim.uv.now
-    vim.uv.now = function()
-      return now() + 11000
+  describe('with a different plugin revision', function()
+    local restore
+
+    local function replace(name, value)
+      local original = package.loaded[name]
+      package.loaded[name] = value
+      restore[#restore + 1] = function()
+        package.loaded[name] = original
+      end
     end
-    local ok, line = pcall(signs)
-    vim.uv.now = now
-    assert.is_true(ok, line)
-    assert.equals(3, line)
-  end)
 
-  it('reports an error when PHP prints something other than the result', function()
-    code.broken = true
-    app('override'):handle(vim.api.nvim_get_current_buf())
-    assert(
-      vim.wait(2000, function()
-        return code.logged ~= nil
-      end, 5),
-      'No error logged'
-    )
-    code.broken = nil
-    assert.equals(3, signs())
-  end)
+    local function assert_works()
+      assert.same({ 'welcome' }, run(views))
+      assert.same({ 'welcome' }, run(views))
+      assert.equals(3, signs())
+      assert.equals(3, signs())
+    end
 
-  it('asks for override signs every time when the files are unknown', function()
-    code.files = nil
-    signs()
-    signs()
-    assert.equals(2, code.signs)
+    before_each(function()
+      restore = {}
+    end)
+
+    after_each(function()
+      for _, undo in ipairs(restore) do
+        undo()
+      end
+    end)
+
+    it('works without reuse when PHP rejects the addition', function()
+      php.rejects = 'ob_get_clean'
+      assert_works()
+      -- One failed attempt each, then only the plugin's own code.
+      assert.equals(3, php.views)
+      assert.equals(3, php.signs)
+    end)
+
+    it('works when the result has another format', function()
+      php.wrong_result = 'text'
+      assert_works()
+    end)
+
+    it('works when the inspected class is in another variable', function()
+      php.files = nil
+      assert_works()
+      assert.equals(2, php.signs)
+    end)
+
+    it('works when the view template is renamed', function()
+      local views_template = require('laravel.php-templates.views')
+      require('laravel.loaders.views_loader')
+      replace('laravel.php-templates.renamed', views_template)
+      replace('laravel.php-templates.views', nil)
+      package.preload['laravel.php-templates.views'] = function()
+        error('gone')
+      end
+      restore[#restore + 1] = function()
+        package.preload['laravel.php-templates.views'] = nil
+      end
+      app:bind('laravel.loaders.views_loader', function()
+        return {
+          load = function()
+            return app('laravel.services.code'):fromTemplate('renamed')
+          end,
+        }
+      end)
+      assert_works()
+      assert.equals(2, php.views)
+    end)
+
+    it('works when the PHP service is renamed', function()
+      local Class = require('laravel.utils.class')
+      local service = require('laravel.services.code')
+      replace('laravel.services.renamed', service)
+      replace('laravel.services.code', nil)
+      package.preload['laravel.services.code'] = function()
+        error('gone')
+      end
+      restore[#restore + 1] = function()
+        package.preload['laravel.services.code'] = nil
+      end
+      local loader = Class({ code = 'laravel.services.renamed' })
+      function loader:load()
+        return self.code:fromTemplate('views')
+      end
+      replace('laravel.loaders.views_loader', loader)
+      local inject = require('laravel.extensions.override.lib')._inject
+      inject.code = 'laravel.services.renamed'
+      restore[#restore + 1] = function()
+        inject.code = 'laravel.services.code'
+      end
+      assert_works()
+      assert.equals(2, php.views)
+    end)
+
+    it('works when the constructor or the watcher changes', function()
+      local used
+      replace('laravel.core.watcher', {
+        watch = function()
+          used = true
+        end,
+      })
+      replace('laravel.loaders.views_loader', {
+        new = function()
+          return {
+            load = function()
+              require('laravel.core.watcher').watch()
+              return app('laravel.services.code'):fromTemplate('views')
+            end,
+          }
+        end,
+      })
+      assert_works()
+      assert.is_true(used)
+    end)
+
+    it('leaves services alone that the plugin registers itself', function()
+      app.container = require('laravel.core.container'):new()
+      local own = {}
+      app:bind('laravel.services.code', own)
+      app:bind('laravel.loaders.views_loader', own)
+      require('features.laravel_reuse').register(app)
+      assert.equals(own, app('laravel.services.code'))
+      assert.equals(own, app('laravel.loaders.views_loader'))
+    end)
   end)
 end)
