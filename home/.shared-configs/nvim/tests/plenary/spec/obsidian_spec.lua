@@ -57,3 +57,105 @@ describe('Obsidian vault discovery', function()
     check(notes, nil)
   end)
 end)
+
+describe('Obsidian link completion', function()
+  local buf, original_buf, searches, cancelled, source, original_now, now
+
+  before_each(function()
+    original_buf = vim.api.nvim_get_current_buf()
+    buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_set_current_buf(buf)
+    vim.b.obsidian_buffer = true
+    searches, cancelled = {}, 0
+    now, original_now = 0, vim.uv.now
+    vim.uv.now = function()
+      return now
+    end
+    source = {
+      get_completions = function(_, context, callback)
+        searches[#searches + 1] = context.line
+        callback({ items = { { label = context.line } } })
+        return function()
+          cancelled = cancelled + 1
+        end
+      end,
+    }
+  end)
+
+  after_each(function()
+    vim.uv.now = original_now
+    vim.api.nvim_set_current_buf(original_buf)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  -- Let the timer notice the current text, then move the clock.
+  local function pass(ms)
+    vim.wait(150)
+    now = now + ms
+    vim.wait(150)
+  end
+
+  -- Put the cursor on the last character, where Normal mode allows it.
+  local function type_text(text, after)
+    vim.api.nvim_set_current_line(text .. (after or ' '))
+    vim.api.nvim_win_set_cursor(0, { 1, #text })
+    return { id = 1, bufnr = buf, line = text .. ' ', cursor = { 1, #text } }
+  end
+
+  local function request(context)
+    local result = { count = 0 }
+    result.cancel = obsidian.complete_after_pause(source, context, function(response)
+      result.count = result.count + 1
+      result.response = response
+    end)
+    return result
+  end
+
+  it('searches once, for the text present when typing pauses', function()
+    local first = request(type_text('[[bu'))
+    pass(250)
+    -- Auto-pairs closes the link after blink has made its request.
+    local context = type_text('[[会議', ']]')
+    pass(250)
+    assert.equals(0, first.count)
+    pass(100)
+    assert.equals(1, first.count)
+    assert.is_nil(first.response)
+    assert.same({}, searches)
+
+    -- Typing has already paused, so the request for the final text needs no second wait.
+    local last = request(context)
+    assert.same({ '[[会議 ' }, searches)
+    assert.equals('[[会議 ', last.response.items[1].label)
+
+    -- The menu keeps the last suggestions while the same link grows.
+    local longer = request(type_text('[[会議a'))
+    type_text('[[会議ab')
+    pass(350)
+    assert.equals(1, #searches)
+    assert.equals(last.response, longer.response)
+  end)
+
+  it('cancels a waiting or running search', function()
+    local waiting = request(type_text('[[budget'))
+    waiting.cancel()
+    pass(350)
+    assert.same({}, searches)
+    assert.equals(0, waiting.count)
+
+    local running = request(type_text('[[budget'))
+    pass(350)
+    assert.equals(1, running.count)
+    running.cancel()
+    assert.equals(1, cancelled)
+  end)
+
+  it('answers at once outside links and outside vaults', function()
+    for _, text in ipairs({ 'budget', '#budget', '[[budget]] and', '[[' }) do
+      local result = request(type_text(text))
+      assert.equals(1, result.count, text)
+    end
+    vim.b.obsidian_buffer = nil
+    assert.equals(1, request(type_text('[[budget')).count)
+  end)
+end)
