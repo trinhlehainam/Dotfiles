@@ -34,6 +34,8 @@ describe('neotest discovery', function()
     vim.fn.mkdir(dir, 'p')
     if composer then
       vim.fn.writefile({ '<?php' }, vim.fs.joinpath(dir, 'autoload.php'))
+      vim.fn.mkdir(vim.fs.joinpath(dir, 'composer'), 'p')
+      vim.fn.writefile({ '<?php' }, vim.fs.joinpath(dir, 'composer', 'autoload_real.php'))
     end
     return filter_dir(vim.fs.basename(rel_path), rel_path, project)
   end
@@ -47,5 +49,12 @@ describe('neotest discovery', function()
     assert.is_true(scans('tests/vendor', false))
     assert.is_true(scans('tests', false))
     assert.is_true(scans('src', true))
+  end)
+
+  it('discovers tests in vendor folders with a handwritten autoloader', function()
+    local dir = vim.fs.joinpath(project, 'tests', 'vendor')
+    vim.fn.mkdir(dir, 'p')
+    vim.fn.writefile({ '<?php' }, vim.fs.joinpath(dir, 'autoload.php'))
+    assert.is_true(scans('tests/vendor', false))
   end)
 end)

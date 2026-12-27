@@ -22,11 +22,15 @@ return {
     require('neotest').setup({
       adapters = adapters,
       discovery = {
-        -- Composer packages ship thousands of folders and their own tests. Check for its autoloader so
-        -- a project's own `vendor` folder, such as tests/vendor, is still scanned.
+        -- A project's own tests/vendor can have a handwritten autoload.php.
+        -- Only skip it when Composer's generated loader is present too.
         filter_dir = function(name, rel_path, root)
-          return name ~= 'vendor'
-            or not vim.uv.fs_stat(vim.fs.joinpath(root, rel_path, 'autoload.php'))
+          if name ~= 'vendor' then
+            return true
+          end
+          local dir = vim.fs.joinpath(root, rel_path)
+          return vim.fn.filereadable(vim.fs.joinpath(dir, 'autoload.php')) == 0
+            or vim.fn.filereadable(vim.fs.joinpath(dir, 'composer', 'autoload_real.php')) == 0
         end,
       },
     })
