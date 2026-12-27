@@ -19,6 +19,7 @@ if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (
 	function Invoke-PsFzfKey
 	{
 		param (
+			[string]$Chord,
 			[scriptblock]$Handler
 		)
 
@@ -57,12 +58,14 @@ if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (
 			[Console]::Write(' ' * $notice.Length)
 			[Console]::SetCursorPosition($left, $top)
 		}
+		# Whatever PSFzf did not replace would repeat this slow setup on every press.
+		$unset = @(Get-PSReadLineKeyHandler -Bound | Where-Object Description -eq 'Load PSFzf' | ForEach-Object Key)
+		$unset | ForEach-Object { Remove-PSReadLineKeyHandler -Chord $_ }
+		if ($unset -contains 'Ctrl+r') { Set-PSReadLineKeyHandler -Chord 'Ctrl+r' -Function ReverseSearchHistory }
+		if (-not $failure -and $unset -contains $Chord) { $failure = "$Chord is not available" }
 		if ($failure)
 		{
-			# Do not repeat a slow, failing import on every press.
-			Get-PSReadLineKeyHandler -Bound | Where-Object Description -eq 'Load PSFzf' | ForEach-Object { Remove-PSReadLineKeyHandler -Chord $_.Key }
-			Set-PSReadLineKeyHandler -Chord 'Ctrl+r' -Function ReverseSearchHistory
-			Write-Host "`nPSFzf did not load: $failure"
+			Write-Host "`nPSFzf: $failure"
 			$encoding = [Console]::OutputEncoding
 			[Console]::OutputEncoding = [Text.Encoding]::UTF8
 			[Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt($null, [Console]::CursorTop)
@@ -74,21 +77,21 @@ if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (
 	}
 
 	$psFzfKeys = @{
-		'Ctrl+t' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerProvider } }
-		'Ctrl+r' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerHistory } }
-		'Alt+c' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerSetLocation } }
-		'Alt+a' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerHistoryArgs } }
+		'Ctrl+t' = { Invoke-PsFzfKey 'Ctrl+t' { Invoke-FzfPsReadlineHandlerProvider } }
+		'Ctrl+r' = { Invoke-PsFzfKey 'Ctrl+r' { Invoke-FzfPsReadlineHandlerHistory } }
+		'Alt+c' = { Invoke-PsFzfKey 'Alt+c' { Invoke-FzfPsReadlineHandlerSetLocation } }
+		'Alt+a' = { Invoke-PsFzfKey 'Alt+a' { Invoke-FzfPsReadlineHandlerHistoryArgs } }
 	}
 	# PSFzf needs git.exe for these and leaves them unbound without it.
 	if (Get-Command git.exe -ErrorAction SilentlyContinue)
 	{
 		$psFzfKeys += @{
-			'Ctrl+g,Ctrl+b' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitBranches) } }
-			'Ctrl+g,Ctrl+f' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitFiles) } }
-			'Ctrl+g,Ctrl+h' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitHashes) } }
-			'Ctrl+g,Ctrl+p' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitPullRequests) } }
-			'Ctrl+g,Ctrl+s' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitStashes) } }
-			'Ctrl+g,Ctrl+t' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitTags) } }
+			'Ctrl+g,Ctrl+b' = { Invoke-PsFzfKey 'Ctrl+g,Ctrl+b' { Update-CmdLine $(Invoke-PsFzfGitBranches) } }
+			'Ctrl+g,Ctrl+f' = { Invoke-PsFzfKey 'Ctrl+g,Ctrl+f' { Update-CmdLine $(Invoke-PsFzfGitFiles) } }
+			'Ctrl+g,Ctrl+h' = { Invoke-PsFzfKey 'Ctrl+g,Ctrl+h' { Update-CmdLine $(Invoke-PsFzfGitHashes) } }
+			'Ctrl+g,Ctrl+p' = { Invoke-PsFzfKey 'Ctrl+g,Ctrl+p' { Update-CmdLine $(Invoke-PsFzfGitPullRequests) } }
+			'Ctrl+g,Ctrl+s' = { Invoke-PsFzfKey 'Ctrl+g,Ctrl+s' { Update-CmdLine $(Invoke-PsFzfGitStashes) } }
+			'Ctrl+g,Ctrl+t' = { Invoke-PsFzfKey 'Ctrl+g,Ctrl+t' { Update-CmdLine $(Invoke-PsFzfGitTags) } }
 		}
 	}
 	if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue)
