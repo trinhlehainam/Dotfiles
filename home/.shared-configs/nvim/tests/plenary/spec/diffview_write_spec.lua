@@ -403,6 +403,148 @@ describe('Diffview index writes', function()
     assert.equals('日本\nrest\n', stage({ '日本', 'rest' }))
   end)
 
+  it('keeps a complete UTF-8 transfer when the only Japanese line moved', function()
+    local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'new', 'あ' })
+    load_index(cp932 .. '\nold\n', { cp932, 'old' })
+    api.nvim_buf_set_lines(index, 0, -1, false, api.nvim_buf_get_lines(working, 0, -1, false))
+    prepare_index({ cp932, 'base' })
+    assert.equals('new\nあ\n', stage())
+  end)
+
+  it('keeps the commit encoding after moving duplicate lines and undoing a later edit', function()
+    local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    -- Both comparisons show the same text, but the commit uses CP932.
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'new', 'あ', 'あ' })
+    load_index('あ\nあ\nold\n', { 'あ', 'あ', 'old' }, { 'new', cp932, cp932 })
+    api.nvim_buf_set_lines(index, 0, -1, false, api.nvim_buf_get_lines(base, 0, -1, false))
+    show_comparison()
+    api.nvim_buf_call(index, function()
+      -- End the first undo block, as returning to the editor would.
+      vim.bo[index].undolevels = vim.bo[index].undolevels
+      vim.cmd([[call append(0, 'extra')]])
+    end)
+    show_comparison(base)
+    show_comparison()
+    api.nvim_buf_call(index, function()
+      vim.cmd('silent undo')
+    end)
+    assert.equals('new\n' .. cp932 .. '\n' .. cp932 .. '\n', stage())
+  end)
+
+  local function check_fresh_copy(middle)
+    local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
+    local restored = vim.iconv(middle, 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'あ', middle, 'x' })
+    load_index(cp932 .. '\nold\nx\n', { cp932, 'old', 'x' }, { cp932, restored, 'y' })
+    -- Restore only the middle line from the commit. Undo the restore, then
+    -- take the same text from the working file as a new, complete transfer.
+    api.nvim_buf_set_lines(index, 1, 2, false, { middle })
+    show_comparison()
+    api.nvim_buf_call(index, function()
+      vim.cmd('silent undo')
+    end)
+    assert.is_false(vim.bo[index].modified)
+    assert.equals('あ\n' .. middle .. '\nx\n', stage({ 'あ', middle, 'x' }))
+  end
+
+  it(
+    'uses the working encoding for a fresh copy after undoing an identical ASCII restore',
+    function()
+      check_fresh_copy('base')
+    end
+  )
+
+  it('forgets the source of an undone Japanese hunk when the same text is copied again', function()
+    check_fresh_copy('い')
+  end)
+
+  it(
+    'recovers the source of an earlier hunk after switching views and undoing its replacement',
+    function()
+      vim.bo[working].fileencoding = 'utf-8'
+      api.nvim_buf_set_lines(working, 0, -1, false, { 'あ' })
+      load_index('old\n', { 'old' })
+      api.nvim_buf_set_lines(index, 0, -1, false, { 'あ' })
+      prepare_index({ vim.iconv('い', 'utf-8', 'cp932') })
+      vim.bo[index].undolevels = vim.bo[index].undolevels
+      api.nvim_buf_set_lines(index, 0, -1, false, { 'い' })
+      show_comparison()
+      show_comparison(base)
+      api.nvim_buf_call(index, function()
+        vim.cmd('silent undo')
+      end)
+      assert.equals('あ\n', stage())
+    end
+  )
+
+  it('lets a full working copy replace a matching hunk restored from the commit', function()
+    local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
+    local japanese = vim.iconv('日本', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'new', 'あ', '日本' })
+    load_index(cp932 .. '\nx\n', { cp932, 'x' }, { cp932, japanese, 'base' })
+    api.nvim_buf_set_lines(index, 1, 1, false, { '日本' })
+    show_comparison()
+    assert.equals('new\nあ\n日本\n', stage({ 'new', 'あ', '日本' }))
+  end)
+
+  it('allows a complete commit restore after taking a matching working hunk', function()
+    local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
+    local added = vim.iconv('追加', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'あ', '追加', 'x', 'tail' })
+    load_index(cp932 .. '\nx\n', { cp932, 'x' })
+    api.nvim_buf_set_lines(index, 1, 1, false, { '追加' })
+    prepare_index({ cp932, added, 'base' })
+    api.nvim_buf_set_lines(index, 0, -1, false, { 'あ', '追加', 'base' })
+    show_comparison()
+    assert.equals(cp932 .. '\n' .. added .. '\nbase\n', stage())
+  end)
+
+  it('preserves the index encoding when the final edit restores the original text', function()
+    local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
+    local original = cp932 .. '\r\nold\r\n'
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'あ', 'old' })
+    load_index(original, { cp932, 'old' })
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'temporary' })
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'old' })
+    assert.is_true(vim.bo[index].modified)
+    assert.equals(original, stage())
+  end)
+
+  it('refuses a full conversion if its source was reloaded after switching panes', function()
+    local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
+    local original = cp932 .. '\nold\n'
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'new', 'あ' })
+    load_index(original, { cp932, 'old' })
+    api.nvim_buf_set_lines(index, 0, -1, false, { 'new', 'あ' })
+    prepare_index({ cp932, 'base' })
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'new', 'い' })
+    local ok, err = pcall(stage)
+    assert.is_false(ok)
+    assert.matches('source changed', err)
+    assert.equals(original, git('show', ':' .. path))
+    assert.is_true(vim.bo[index].modified)
+  end)
+
+  it('keeps the canonical UTF-8 index when Git converts a changed working file', function()
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'new', 'あ' })
+    load_index('あ\nold\n', { 'あ', 'old' })
+    vim.fn.writefile({ '*.txt working-tree-encoding=CP932' }, repo .. '/.gitattributes')
+    api.nvim_buf_set_lines(index, 0, -1, false, { 'new', 'あ' })
+    prepare_index({ 'あ', 'base' })
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'newer', 'あ' })
+    assert.equals('new\nあ\n', stage())
+  end)
+
   it('can take a CP932 hunk after restoring an ASCII line in the staged comparison', function()
     vim.bo[working].fileencoding = 'cp932'
     api.nvim_buf_set_lines(working, 0, -1, false, { 'one', '追加', 'kept' })
