@@ -200,6 +200,7 @@ describe('reusing Laravel views and override signs', function()
   it('lists the views again after a save, a focus change or a cache flush', function()
     for _, event in ipairs({
       { 'BufWritePre', { pattern = 'config/view.php' } },
+      { 'BufWritePost', { pattern = 'config/view.php' } },
       { 'FocusGained', {} },
       { 'User', { pattern = 'laravel.events.cache_flushed' } },
     }) do
@@ -220,6 +221,99 @@ describe('reusing Laravel views and override signs', function()
     write('app/Base.php', 'changed')
     assert.equals(5, signs())
     assert.equals(2, php.signs)
+  end)
+
+  it('lists the views again when a request ends while a save is waiting for a formatter', function()
+    vim.api.nvim_exec_autocmds('BufWritePre', { pattern = 'config/view.php' })
+    run(views)
+    vim.api.nvim_exec_autocmds('BufWritePost', { pattern = 'config/view.php' })
+    run(views)
+    assert.equals(2, php.views)
+  end)
+
+  -- The added PHP, with stand-ins for the parts of Laravel that it uses.
+  local laravel = [=[
+namespace Symfony\Component\Finder {
+  class Finder {
+    static function create() { return new self; }
+    function directories() { return $this; }
+    function in($folder) {
+      $all = new \RecursiveIteratorIterator(
+        new \RecursiveDirectoryIterator($folder, \FilesystemIterator::SKIP_DOTS),
+        \RecursiveIteratorIterator::SELF_FIRST
+      );
+      return new \CallbackFilterIterator($all, fn ($entry) => $entry->isDir());
+    }
+  }
+}
+namespace {
+  function base_path($path = '') {
+    return getcwd() . ($path === '' ? '' : DIRECTORY_SEPARATOR . $path);
+  }
+  function app() {
+    return new class {
+      function getFinder() { return $this; }
+      function getPaths() { return [base_path('resources/views')]; }
+      function getHints() {
+        return [
+          'late' => [base_path('Modules/Late/views')],
+          'local' => [base_path('vendor-local/views')],
+          'package' => [base_path('vendor/acme/views')],
+        ];
+      }
+    };
+  }
+  %s
+}]=]
+
+  it('tracks every folder that can change the list of views', function()
+    if vim.fn.executable('php') == 0 then
+      return pending('needs PHP')
+    end
+    write('resources/views/area/page.blade.php')
+    write('vendor-local/views/a.blade.php')
+    write('vendor/acme/views/a.blade.php')
+    write('app/View/Components/Forms/Input.php')
+    write('app/View/Components/Card/Panel.php')
+    app:bind('dotfiles.code', function()
+      return {
+        run = function(_, code)
+          local script = laravel:gsub('%%s', function()
+            return code
+          end)
+          local result = vim
+            .system({ 'php', '-n' }, { cwd = root, stdin = '<?php\n' .. script, text = true })
+            :wait()
+          assert.equals('', result.stderr .. (result.stdout:match('^%s*[^%s{].*') or ''))
+          php.output = vim.json.decode(result.stdout)
+          return php.output
+        end,
+      }
+    end)
+    local name = 'laravel.php-templates.views'
+    local original = require(name)
+    package.loaded[name] = [[
+      echo json_encode([
+        ['key' => 'welcome', 'path' => 'resources/views/welcome.blade.php'],
+        ['key' => 'ui::forms.input', 'path' => 'app/View/Components/Forms/Input.php'],
+      ])]]
+    local ok, err = pcall(run, function()
+      return app('laravel.services.code'):run(package.loaded[name])
+    end)
+    package.loaded[name] = original
+    assert(ok, err)
+
+    local paths = vim.tbl_map(vim.fs.normalize, php.output.paths)
+    table.sort(paths)
+    assert.same({
+      'Modules',
+      'app/View/Components',
+      'app/View/Components/Card',
+      'app/View/Components/Forms',
+      'resources/views',
+      'resources/views/area',
+      'vendor-local/views',
+    }, paths)
   end)
 
   describe('with a different plugin revision', function()

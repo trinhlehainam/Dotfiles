@@ -11,29 +11,48 @@ local with_paths = [[
   ob_start();
   %s;
   $result = json_decode(ob_get_clean());
-  $paths = %s;
-  $paths = $paths?->unique()->map(fn ($path) => (string) str($path)->after(base_path(DIRECTORY_SEPARATOR)));
-  echo json_encode(['result' => $result, 'paths' => $paths?->values()]);
+  $paths = [];
+  %s
+  $base = base_path() . DIRECTORY_SEPARATOR;
+  $relative = fn ($path) => str_starts_with($path, $base) ? substr($path, strlen($base)) : $path;
+  $paths = $paths === null ? null : array_map($relative, array_values(array_unique($paths)));
+  echo json_encode(['result' => $result, 'paths' => $paths]);
 ]]
 
 -- A folder changes when an entry appears, disappears or is renamed.
 local view_folders = [[
-  collect(app('view')->getFinder()->getPaths())
-    ->merge(collect(app('view')->getFinder()->getHints())->flatten())
-    ->merge(collect($result)->pluck('path')->filter()->map(fn ($path) => base_path(dirname($path))))
-    ->filter(fn ($path) => is_dir($path) && !LaraveNvim::isVendor(realpath($path)))
-    ->pipe(fn ($paths) => $paths->merge(array_keys(iterator_to_array(
-      \Symfony\Component\Finder\Finder::create()->directories()->in($paths->unique()->all())
-    ))))
+  $finder = app('view')->getFinder();
+  $folders = array_merge($finder->getPaths(), ...array_values($finder->getHints()));
+  foreach ($result as $view) {
+    // The key of a class component has one dot for each subfolder.
+    if (($name = strstr($view->key, '::')) && !str_contains($view->path, '.blade.')) {
+      $folders[] = base_path(dirname($view->path, substr_count($name, '.') + 1));
+    }
+  }
+  foreach (array_unique($folders) as $folder) {
+    if (str_starts_with(realpath($folder) ?: $folder, base_path('vendor') . DIRECTORY_SEPARATOR)) {
+      continue;
+    }
+    if (is_dir($folder)) {
+      foreach (\Symfony\Component\Finder\Finder::create()->directories()->in($folder) as $child) {
+        $paths[] = $child->getPathname();
+      }
+    }
+    // The parent of a folder that does not exist yet changes when it is created.
+    while (!is_dir($folder)) {
+      $folder = dirname($folder);
+    }
+    $paths[] = $folder;
+  }
 ]]
 
 local class_files = [[
-  !(($r ?? null) instanceof ReflectionClass) ? null : collect([$r->getName()])
-    ->merge(class_parents($r->getName()))
-    ->merge(class_implements($r->getName()))
-    ->merge(class_uses_recursive($r->getName()))
-    ->map(fn ($class) => (new ReflectionClass($class))->getFileName())
-    ->filter()
+  $name = ($r ?? null) instanceof ReflectionClass ? $r->getName() : null;
+  $classes = $name ? array_merge(
+    [$name => $name], class_parents($name), class_implements($name), class_uses_recursive($name)
+  ) : [];
+  $file = fn ($class) => (new ReflectionClass($class))->getFileName();
+  $paths = array_filter(array_map($file, $classes)) ?: null;
 ]]
 
 ---@async
@@ -134,6 +153,7 @@ function M.register(app)
   local group = vim.api.nvim_create_augroup('dotfiles-laravel-reuse', { clear = true })
   for event, pattern in pairs({
     BufWritePre = '*.php',
+    BufWritePost = '*.php', -- A formatter can hold a save while a request lists the old views.
     FocusGained = '*',
     TermLeave = '*',
     User = 'laravel.events.cache_flushed',
