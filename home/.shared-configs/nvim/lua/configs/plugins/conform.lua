@@ -29,7 +29,11 @@ end
 ---@param bufnr integer
 ---@return boolean
 local function saves_own_file(bufnr)
-  return vim.fn.expand('<afile>:p') == vim.api.nvim_buf_get_name(bufnr)
+  -- On Windows only one of the two has backslashes.
+  local function path(name)
+    return vim.fs.normalize(name, { expand_env = false })
+  end
+  return path(vim.fn.expand('<afile>:p')) == path(vim.api.nvim_buf_get_name(bufnr))
 end
 
 ---Formatting after the save writes the file again. Format before the write instead when that second

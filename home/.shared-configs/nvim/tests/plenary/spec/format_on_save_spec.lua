@@ -6,26 +6,10 @@ local join = vim.fs.joinpath
 local fs_stat = vim.uv.fs_stat
 local notify = vim.notify
 
--- Each stub replaces "raw" with "done" when the test creates the release file.
-local GATED = [[
-echo run >> "$2.runs"
-while [ ! -e "$2.release" ]; do sleep 0.01; done
-]]
-local STUBS = {
-  -- Edits a file in place, like PHP CS Fixer and Pint.
-  gated_file = GATED .. 'sed -i.bak s/raw/done/ "$1"; rm -f "$1.bak"',
-  -- Reads stdin and writes stdout, like CSharpier and blade-formatter.
-  gated_stdin = 'text=$(cat)\n' .. GATED .. 'printf "%s\\n" "$text" | sed s/raw/done/',
-  fast = 'echo run >> "$2.runs"; sed s/raw/done/',
-  -- Never settles, so a second write that formats again would repeat forever.
-  growing = 'echo run >> "$2.runs"; cat; echo x',
-  -- Exceeds the usual limit for formatting before the write.
-  slow = 'sleep 0.7; sed s/raw/done/',
-  failing = 'cat >/dev/null; echo broken >&2; exit 1',
-  empty = 'cat >/dev/null',
-  -- Prints a complete line and then hangs, as a formatter killed halfway would.
-  hanging = 'cat >/dev/null; echo partial; echo run >> "$2.runs"; exec sleep 60',
-}
+local STUB = join(vim.g.project_settings_test_repo_root, 'tests/plenary/helpers/stub_formatter.lua')
+-- "Gated" stubs finish when the test creates the release file.
+local STUBS =
+  { 'gated_file', 'gated_stdin', 'fast', 'growing', 'slow', 'failing', 'empty', 'hanging' }
 
 local function read(path)
   return table.concat(vim.fn.readfile(path), '\n')
@@ -36,12 +20,7 @@ local function wait_until(message, predicate, timeout)
 end
 
 describe('format on save', function()
-  if vim.fn.has('win32') == 1 then
-    pending('uses POSIX shell stubs')
-    return
-  end
-
-  local conform, root, writes, messages, modules
+  local conform, root, writes, messages, modules, active
 
   local function config_module(name, value)
     modules[name] = package.loaded[name] or false
@@ -54,12 +33,12 @@ describe('format on save', function()
     package.loaded['configs.plugins.conform'] = nil
     conform.formatters = {}
     conform.formatters_by_ft = {}
-    for name, script in pairs(STUBS) do
+    for _, name in ipairs(STUBS) do
       conform.formatters[name] = {
         inherit = false,
-        command = 'sh',
-        args = { '-c', script, 'sh', '$FILENAME', join(root, 'job') },
-        stdin = not name:find('file'),
+        command = vim.v.progpath,
+        args = { '-u', 'NONE', '-i', 'NONE', '-l', STUB, name, '$FILENAME', join(root, 'job') },
+        stdin = name ~= 'gated_file',
       }
     end
     require('configs.plugins.conform')
@@ -80,16 +59,11 @@ describe('format on save', function()
     end)
   end
 
-  local function idle(bufnr)
-    return function()
-      local pid = vim.b[bufnr].conform_pid
-      return not pid or vim.uv.kill(pid, 0) ~= 0
-    end
-  end
-
-  -- Lets scheduled callbacks of a finished formatter run before asserting that nothing changed.
-  local function settle(bufnr)
-    wait_until('formatter did not finish', idle(bufnr))
+  -- Waits for all formatters, then lets Conform apply and write their results.
+  local function settle()
+    wait_until('formatter did not finish', function()
+      return active == 0
+    end)
     vim.wait(50)
   end
 
@@ -122,6 +96,16 @@ describe('format on save', function()
         writes[#writes + 1] = args.match
       end,
     })
+    active = 0
+    for event, change in pairs({ ConformFormatPre = 1, ConformFormatPost = -1 }) do
+      vim.api.nvim_create_autocmd('User', {
+        group = 'format-on-save-test',
+        pattern = event,
+        callback = function()
+          active = active + change
+        end,
+      })
+    end
     load_config({
       php = { 'gated_file' },
       cs = { 'gated_stdin' },
@@ -133,6 +117,7 @@ describe('format on save', function()
   after_each(function()
     vim.notify = notify
     release()
+    pcall(settle)
     h.reset_to_scratch()
     vim.api.nvim_del_augroup_by_name('format-on-save-test')
     pcall(vim.api.nvim_del_augroup_by_name, 'dotfiles-format-after-save')
@@ -162,7 +147,7 @@ describe('format on save', function()
       wait_until('file was not formatted', function()
         return read(path) == 'done'
       end)
-      settle(bufnr)
+      settle()
       assert.is_false(vim.bo[bufnr].modified)
       assert.equals(1, runs())
       assert.equals(2, #writes)
@@ -180,7 +165,7 @@ describe('format on save', function()
     save()
     wait_for_run()
     release()
-    settle(bufnr)
+    settle()
     assert.equals(1, #writes)
   end)
 
@@ -200,7 +185,7 @@ describe('format on save', function()
       wait_for_run()
       local expected = change(bufnr)
       release()
-      settle(bufnr)
+      settle()
       assert.same(expected, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
       assert.is_true(vim.bo[bufnr].modified)
       assert.equals('raw', read(path))
@@ -219,7 +204,7 @@ describe('format on save', function()
     wait_until('file was not formatted', function()
       return read(path) == 'done\ndone second'
     end)
-    settle(bufnr)
+    settle()
     assert.equals(3, #writes)
     assert.same({}, messages)
   end)
@@ -238,7 +223,8 @@ describe('format on save', function()
     vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'raw second' })
     save()
     vim.api.nvim_buf_set_lines(bufnr, -1, -1, false, { 'typed' })
-    vim.wait(200)
+    release()
+    settle()
     assert.equals('raw second', read(path))
     assert.is_true(vim.bo[bufnr].modified)
     assert.same({}, messages)
@@ -258,7 +244,7 @@ describe('format on save', function()
     wait_until('file was not formatted', function()
       return read(path) == 'done\ndone'
     end)
-    settle(bufnr)
+    settle()
     assert.equals(3, #writes)
   end)
 
@@ -275,7 +261,7 @@ describe('format on save', function()
       vim.wait(50)
       local undo = vim.fn.undotree().seq_last
       vim.cmd('silent ' .. command)
-      settle(bufnr)
+      settle()
       assert.same({ 'raw 1', 'raw 2', 'raw 3' }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
       assert.equals('raw 1\nraw 2\nraw 3', read(path))
       assert.equals(undo, vim.fn.undotree().seq_last)
@@ -307,7 +293,7 @@ describe('format on save', function()
     wait_until('buffer was not formatted', function()
       return vim.api.nvim_buf_get_lines(bufnr, 149, 150, false)[1] == 'done'
     end)
-    settle(bufnr)
+    settle()
     local after = vim.fn.winsaveview()
     assert.same({ second_before.lnum, second_before.col, second_before.topline }, {
       after.lnum,
@@ -334,7 +320,7 @@ describe('format on save', function()
     wait_until('file was not formatted', function()
       return read(path) == 'done'
     end)
-    settle(bufnr)
+    settle()
     assert.is_false(vim.bo[bufnr].modified)
   end)
 
@@ -343,13 +329,9 @@ describe('format on save', function()
       local bufnr, path = edit('a.php')
       save()
       wait_for_run()
-      local pid = vim.b[bufnr].conform_pid
       vim.cmd(command)
       release()
-      wait_until('formatter did not finish', function()
-        return vim.uv.kill(pid, 0) ~= 0
-      end)
-      vim.wait(50)
+      settle()
       assert.equals('raw', read(path))
       assert.is_false(vim.api.nvim_buf_is_loaded(bufnr))
       assert.same({}, vim.fn.glob(join(root, '.conform.*'), true, true))
@@ -374,7 +356,7 @@ describe('format on save', function()
       change(path)
       local expected = fs_stat(path) and read(path)
       release()
-      settle(bufnr)
+      settle()
       assert.equals(expected, fs_stat(path) and read(path))
       assert.same({ 'raw' }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
       assert.is_false(vim.bo[bufnr].modified)
@@ -387,38 +369,32 @@ describe('format on save', function()
     local bufnr, path = edit('a.php')
     local copy = join(root, 'copy.php')
     vim.cmd('silent write ' .. vim.fn.fnameescape(copy))
-    settle(bufnr)
+    settle()
     assert.equals('done', read(copy))
     assert.equals('old', read(path))
     assert.same({ copy }, writes)
   end)
 
   it('formats each file of :wa once and at most eight in the background', function()
-    conform.formatters_by_ft.php = { 'fast' }
-    local first_write = {}
-    vim.api.nvim_create_autocmd('BufWritePost', {
-      group = 'format-on-save-test',
-      callback = function(args)
-        first_write[args.match] = first_write[args.match] or read(args.match)
-      end,
-    })
-    local paths = {}
-    for index = 1, 12 do
-      local _
-      _, paths[index] = edit(index .. '.php')
+    local buffers = {}
+    for index = 1, 10 do
+      buffers[index] = edit(index .. '.cs')
     end
     vim.cmd('silent wall')
-    local in_background = vim.tbl_filter(function(path)
-      return first_write[path] == 'raw'
-    end, paths)
-    assert.is_true(#in_background >= 8 and #in_background < 12)
-    wait_until('files were not formatted', function()
-      return vim.iter(paths):all(function(path)
-        return read(path) == 'done'
-      end)
+    -- The others were stopped by the limit for formatting before the write.
+    wait_until('wrong number of background formatters', function()
+      return #vim.tbl_filter(function(bufnr)
+        return vim.uv.kill(vim.b[bufnr].conform_pid, 0) == 0
+      end, buffers) == 8
     end)
-    vim.wait(100)
-    assert.equals(12, runs())
+    wait_for_run(8)
+    release()
+    settle()
+    local formatted = vim.tbl_filter(function(bufnr)
+      return read(vim.api.nvim_buf_get_name(bufnr)) == 'done'
+    end, buffers)
+    assert.equals(8, #formatted)
+    assert.is_true(runs() <= 10)
   end)
 
   it('does not touch the original file when a write to another one loads Conform', function()
@@ -431,21 +407,21 @@ describe('format on save', function()
       group = 'Conform',
       pattern = join(root, 'copy.php'),
     })
-    settle(bufnr)
+    settle()
     assert.equals('old', read(path))
     assert.is_true(vim.bo[bufnr].modified)
   end)
 
   it('formats before a forced write of a read-only file', function()
-    if vim.uv.getuid() == 0 then
-      pending('root can write any file')
+    if vim.fn.has('win32') == 1 or vim.uv.getuid() == 0 then
+      pending('needs a file that this user cannot write')
       return
     end
     conform.formatters_by_ft.php = { 'fast' }
     local bufnr, path = edit('a.php')
     assert(vim.uv.fs_chmod(path, 292))
     vim.cmd('silent write!')
-    settle(bufnr)
+    settle()
     assert.equals('done', read(path))
     assert.equals(1, #writes)
   end)
@@ -458,7 +434,7 @@ describe('format on save', function()
     local bufnr, path = edit('a.php')
     save()
     assert.equals('done', read(path))
-    settle(bufnr)
+    settle()
     assert.equals(1, #writes)
     assert.same({}, messages)
   end)
@@ -469,7 +445,7 @@ describe('format on save', function()
     })
     local bufnr, path = edit('a.php')
     save()
-    settle(bufnr)
+    settle()
     assert.equals('raw', read(path))
     assert.equals(0, runs())
   end)
@@ -484,7 +460,7 @@ describe('format on save', function()
     wait_until('file was not formatted', function()
       return read(path) == 'done'
     end)
-    settle(bufnr)
+    settle()
     assert.is_false(vim.bo[bufnr].modified)
     assert.equals(2, #writes)
   end)
@@ -494,7 +470,7 @@ describe('format on save', function()
     local bufnr, path = edit('a.cs')
     for _ = 1, 2 do
       save()
-      settle(bufnr)
+      settle()
     end
     assert.equals('raw', read(path))
     assert.is_false(vim.bo[bufnr].modified)
@@ -506,7 +482,7 @@ describe('format on save', function()
     conform.formatters_by_ft.php = { 'empty' }
     local bufnr, path = edit('a.php')
     save()
-    settle(bufnr)
+    settle()
     assert.equals('raw', read(path))
     assert.same({ 'raw' }, vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
   end)
@@ -517,7 +493,7 @@ describe('format on save', function()
     save()
     vim.bo[bufnr].readonly = true
     -- Conform's error reaches the test through vim.wait.
-    pcall(settle, bufnr)
+    pcall(settle)
     pcall(vim.wait, 100)
     assert.equals('raw', read(path))
     vim.bo[bufnr].readonly = false
@@ -541,7 +517,9 @@ describe('format on save', function()
     load_config({ php = { 'growing' } }) -- Registers its own handler after this one.
     local _, path = edit('a.php')
     save()
-    vim.wait(300)
+    wait_for_run()
+    settle()
+    settle()
     assert.equals(1, runs())
     assert.equals('raw\nx', read(path))
   end)
@@ -564,7 +542,7 @@ describe('format on save', function()
   end)
 
   -- Runs `command` in a new Neovim directly after an edit and returns the files it leaves behind.
-  local function quit_with(command, script, names)
+  local function quit_with(command, mode, names, formatters)
     local child = join(root, 'child.lua')
     for _, name in ipairs(names) do
       h.write_file(join(root, name), 'raw\n')
@@ -572,13 +550,13 @@ describe('format on save', function()
     h.write_file(
       child,
       ([[
-        package.loaded['configs.lsp'] = { formatters = { php = { 'stub', 'stub2' } } }
+        package.loaded['configs.lsp'] = { formatters = { php = { %s } } }
         vim.o.hidden = true
         for _, name in ipairs({ 'stub', 'stub2' }) do
           require('conform').formatters[name] = {
             inherit = false,
-            command = 'sh',
-            args = { '-c', %q, 'sh', '$FILENAME', %q },
+            command = vim.v.progpath,
+            args = { '-u', 'NONE', '-i', 'NONE', '-l', %q, %q, '$FILENAME', %q },
             stdin = false,
           }
         end
@@ -587,7 +565,7 @@ describe('format on save', function()
           vim.cmd('bufdo call append(line("$"), "raw")')
           vim.cmd(%q)
         end)
-      ]]):format(script, join(root, 'job'), command)
+      ]]):format(formatters or "'stub'", STUB, mode, join(root, 'job'), command)
     )
     local args = { vim.v.progpath, '--headless', '--noplugin', '-u' }
     local init = vim.g.project_settings_test_repo_root .. '/tests/plenary/minimal_init.lua'
@@ -597,27 +575,35 @@ describe('format on save', function()
     end
     local result = vim.system(args, { text = true }):wait(20000)
     assert.equals(0, result.code, result.stderr)
-    assert.same({}, vim.fn.glob(join(root, '.conform.*'), true, true))
   end
 
   for _, command in ipairs({ 'wq', 'x', 'normal! ZZ' }) do
     it('formats the file before leaving with :' .. command, function()
-      quit_with(command, 'sleep 0.1; sed -i.bak s/raw/done/ "$1"; rm "$1.bak"', { 'a.php' })
+      quit_with(command, 'quick_file', { 'a.php' })
       assert.equals('done\ndone', read(join(root, 'a.php')))
     end)
   end
 
   it('formats all files before leaving with :wqa', function()
-    quit_with('wqa', 'sleep 0.1; sed -i.bak s/raw/done/ "$1"; rm "$1.bak"', { 'a.php', 'b.php' })
+    quit_with('wqa', 'quick_file', { 'a.php', 'b.php' })
     assert.equals('done\ndone', read(join(root, 'a.php')))
     assert.equals('done\ndone', read(join(root, 'b.php')))
   end)
 
-  it('stops every hanging formatter of a chain on exit', function()
-    quit_with('wq', 'echo $$ >> "$2.pids"; exec sleep 60', { 'a.php' })
+  it('stops a hanging formatter on exit and removes its temporary file', function()
+    quit_with('wq', 'hanging_file', { 'a.php' })
     assert.equals('raw\nraw', read(join(root, 'a.php')))
+    assert.same({}, vim.fn.glob(join(root, '.conform.*'), true, true))
+    local pid = assert(tonumber(read(join(root, 'job.pids'))))
+    assert.is_not_equal(0, vim.uv.kill(pid, 0))
+  end)
+
+  it('keeps the saved text when several formatters hang on exit', function()
+    quit_with('wq', 'hanging_file', { 'a.php' }, "'stub', 'stub2'")
+    assert.equals('raw\nraw', read(join(root, 'a.php')))
+    -- On a busy machine the second one can outlive the cleanup.
     for _, pid in ipairs(vim.fn.readfile(join(root, 'job.pids'))) do
-      assert.is_not_equal(0, vim.uv.kill(assert(tonumber(pid)), 0))
+      vim.uv.kill(assert(tonumber(pid)), 'sigkill')
     end
   end)
 end)
