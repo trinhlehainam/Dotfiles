@@ -261,6 +261,7 @@ namespace {
           'late' => [base_path('Modules/Late/views')],
           'local' => [base_path('vendor-local/views')],
           'package' => [base_path('vendor/acme/views')],
+          ...HINTS,
         ];
       }
     };
@@ -268,10 +269,8 @@ namespace {
   %s
 }]=]
 
-  it('tracks every folder that can change the list of views', function()
-    if vim.fn.executable('php') == 0 then
-      return pending('needs PHP')
-    end
+  -- Returns what the added PHP reports, given more PHP array items for the registered folders.
+  local function run_added_php(hints)
     write('resources/views/area/page.blade.php')
     write('vendor-local/views/a.blade.php')
     write('vendor/acme/views/a.blade.php')
@@ -284,8 +283,14 @@ namespace {
             return code
           end)
           local result = vim
-            .system({ 'php', '-n' }, { cwd = root, stdin = '<?php\n' .. script, text = true })
+            .system({ 'php', '-n' }, {
+              cwd = root,
+              stdin = '<?php\n' .. script:gsub('HINTS', '[' .. hints .. ']'),
+              text = true,
+              timeout = 10000,
+            })
             :wait()
+          assert.equals(0, result.code, 'PHP failed or did not stop')
           assert.equals('', result.stderr .. (result.stdout:match('^%s*[^%s{].*') or ''))
           php.output = vim.json.decode(result.stdout)
           return php.output
@@ -304,8 +309,14 @@ namespace {
     end)
     package.loaded[name] = original
     assert(ok, err)
+    return php.output
+  end
 
-    local paths = vim.tbl_map(vim.fs.normalize, php.output.paths)
+  it('tracks every folder that can change the list of views', function()
+    if vim.fn.executable('php') == 0 then
+      return pending('needs PHP')
+    end
+    local paths = vim.tbl_map(vim.fs.normalize, run_added_php('').paths)
     table.sort(paths)
     assert.same({
       'Modules',
@@ -316,6 +327,16 @@ namespace {
       'resources/views/area',
       'vendor-local/views',
     }, paths)
+  end)
+
+  it('does not keep the views when a registered folder has no existing parent', function()
+    if vim.fn.executable('php') == 0 then
+      return pending('needs PHP')
+    end
+    -- `dirname()` returns an empty path unchanged, like the root of an unmapped Windows drive.
+    local output = run_added_php("'lost' => ['']")
+    assert.equals('welcome', output.result[1].key)
+    assert.equals(vim.NIL, output.paths)
   end)
 
   describe('with a different plugin revision', function()

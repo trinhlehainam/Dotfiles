@@ -40,6 +40,10 @@ local view_folders = [[
     }
     // The parent of a folder that does not exist yet changes when it is created.
     while (!is_dir($folder)) {
+      if ($folder === dirname($folder)) {
+        $paths = null; // No parent exists, for example on an unmapped Windows drive.
+        break 2;
+      }
       $folder = dirname($folder);
     }
     $paths[] = $folder;
