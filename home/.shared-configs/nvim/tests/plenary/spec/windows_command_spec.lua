@@ -62,7 +62,7 @@ describe('programs behind Windows launchers', function()
       vim.schedule(function()
         on_exit(result)
       end)
-      return { pid = 0 }
+      return {} -- Without a pid, conform has nothing to stop before the next run.
     end
     local ok, err = pcall(conform.format, {
       bufnr = bufnr,
