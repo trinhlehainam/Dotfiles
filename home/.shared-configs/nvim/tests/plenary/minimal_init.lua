@@ -98,7 +98,7 @@ vim.api.nvim_create_user_command('DotfilesTest', function(opts)
   -- These specs repeatedly launch Git in disposable repositories.
   local timeouts = {}
   if vim.fn.has('win32') == 1 then
-    timeouts['diffview_write_spec.lua'] = 180000
+    timeouts['diffview_write_spec.lua'] = 240000
     timeouts['git_diffview_codelens_spec.lua'] = 90000
   end
   for _, path in ipairs(paths) do
