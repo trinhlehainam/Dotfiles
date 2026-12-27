@@ -42,11 +42,17 @@ In a Git diff, writing the index pane stages the edited lines. Neovim preserves 
 
 When Git manages `working-tree-encoding`, the index stays UTF-8. Otherwise, Diffview reads staged text as UTF-8 if it is valid in both UTF-8 and CP932 (Windows Shift-JIS). The same bytes can mean `¢` in one encoding and `ﾂ｢` in the other. Matching the working file cannot resolve that ambiguity.
 
-If you know both sides are CP932 but one appears as UTF-8, run `:DiffviewIndexCP932` in the **unedited index pane** before taking hunks. The command refuses a BOM, Git-managed conversion or bytes that cannot round-trip through CP932. Git changes only when you write the index pane.
+For a file you know is CP932, check both panes before taking hunks.
 
-The choice stays with the open index buffer. A cached diff that shares it reads the commit as CP932 too, even if you open that diff later. This keeps the original bytes when you restore a hunk. If the commit cannot be read as CP932, Diffview warns you and blocks the transfer. Close the views for that file and reopen the diff to return to automatic detection.
+1. In a working comparison, check `:setlocal fileencoding?` in the **working pane**. If the text is misread as UTF-8, preserve any unsaved edits and use `:edit ++enc=cp932` on the clean file. Changing `fileencoding` alone would convert the displayed characters on write. Diffview never reloads the working file for you.
+2. Run `:DiffviewIndexCP932` in the **unedited index pane**. This reinterprets the original bytes. It refuses an incompatible working pane, a BOM, Git-managed conversion or bytes that cannot round-trip through CP932.
+3. Copy the intended hunks, then write the index pane to stage them.
 
-Edits to ASCII-only lines and deletions can keep the original encoding. A cached diff uses the commit as its source, even when the working file is open in another window. Converting between UTF-8 and CP932 requires the complete text of the source pane. If a hunk write is refused, your edits remain in the pane. Undo them before switching the reading.
+The choice stays with the open index buffer. A cached diff that shares it reads the commit as CP932 too, even if you open that diff later. If the source is incompatible, switching tabs or reloading the source cannot repair a hunk already copied. Undo the pending index edits, check the source, run `:DiffviewIndexCP932` again and copy the hunk anew. Close the views for that file and reopen the diff to return to automatic detection.
+
+A cached diff takes text from the commit, even when the working file is open elsewhere. The staged and unstaged entries can share an index buffer. You can restore an ASCII line in one entry and take a Japanese hunk in the other. If both entries contain new non-ASCII text in different encodings, write the hunks separately. A refused write leaves your edits in the pane so you can undo the last transfer.
+
+Edits to ASCII-only lines and deletions can keep the original encoding. Converting between UTF-8 and CP932 requires the complete text of the source pane.
 
 For mixed line endings, an unsafe conversion or an intentional change to the BOM or final newline, review the working file and stage the whole file from the file panel. Use the panel too when Diffview shows a read-only placeholder for an empty file.
 
