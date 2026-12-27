@@ -626,6 +626,97 @@ describe('Diffview index writes', function()
     assert.equals('new\nあ\n', stage())
   end)
 
+  it('rejects a partial CP932 write when Git now requires a UTF-8 index', function()
+    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    local original = cp932 .. '\nold\nrest\n'
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { '日本', 'new', 'other' })
+    load_index(original, { cp932, 'old', 'rest' })
+    vim.fn.writefile({ '*.txt working-tree-encoding=CP932' }, repo .. '/.gitattributes')
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'new' })
+    local ok, err = pcall(stage)
+    assert.is_false(ok)
+    assert.matches('working%-tree%-encoding', err)
+    assert.equals(original, git('show', ':' .. path))
+    assert.is_true(vim.bo[index].modified)
+    -- A complete copy can safely use Git's canonical encoding.
+    assert.equals('日本\nnew\nother\n', stage({ '日本', 'new', 'other' }))
+  end)
+
+  local function copy_commit_hunk(levels)
+    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { '追加', 'rest' })
+    load_index('rest\n', { 'rest' }, { cp932, 'rest' })
+    vim.bo[index].undolevels = levels
+    api.nvim_buf_set_lines(index, 0, 0, false, api.nvim_buf_get_lines(base, 0, 1, false))
+    show_comparison()
+    return cp932
+  end
+
+  it('keeps the commit hunk encoding across a switch with undo disabled', function()
+    local cp932 = copy_commit_hunk(-1)
+    assert.equals(cp932 .. '\nrest\n', stage())
+  end)
+
+  it('keeps a hunk after an ASCII edit prunes its undo entry', function()
+    local cp932 = copy_commit_hunk(0)
+    vim.bo[index].undolevels = 0 -- Start the next undo block.
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'new' })
+    assert.equals(cp932 .. '\nnew\n', stage())
+  end)
+
+  it('keeps a pruned hunk when undo removes only the later ASCII edit', function()
+    local cp932 = copy_commit_hunk(0)
+    vim.bo[index].undolevels = 0
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'new' })
+    show_comparison(base)
+    show_comparison()
+    navigate('undo')
+    assert.equals(cp932 .. '\nrest\n', stage())
+  end)
+
+  it('keeps a redone hunk when newer edits prune it before the next write', function()
+    local cp932 = copy_commit_hunk(1)
+    navigate('undo')
+    navigate('redo')
+    for _, line in ipairs({ 'one', 'two' }) do
+      vim.bo[index].undolevels = 1
+      api.nvim_buf_set_lines(index, 1, 2, false, { line })
+    end
+    assert.equals(cp932 .. '\ntwo\n', stage())
+  end)
+
+  it('uses the new source when a fresh copy prunes an undone hunk', function()
+    copy_commit_hunk(0)
+    navigate('undo')
+    assert.is_false(vim.bo[index].modified)
+    api.nvim_buf_set_lines(working, 0, 1, false, { '日本' })
+    api.nvim_buf_set_lines(index, 0, 0, false, { '日本' })
+    assert.equals('日本\nrest\n', stage())
+  end)
+
+  it('recognizes a complete replacement with undo disabled', function()
+    local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'あ', 'new' })
+    load_index(cp932 .. '\nold\n', { cp932, 'old' }, { cp932, 'base' })
+    vim.bo[index].undolevels = -1
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'base' })
+    show_comparison()
+    assert.equals('あ\nnew\n', stage({ 'あ', 'new' }))
+  end)
+
+  it('refuses incompatible hunks even with undo disabled', function()
+    copy_commit_hunk(-1)
+    api.nvim_buf_set_lines(index, 1, 1, false, { '追加' })
+    local ok, err = pcall(stage)
+    assert.is_false(ok)
+    assert.matches('cannot combine', err)
+    assert.equals('rest\n', git('show', ':' .. path))
+    assert.is_true(vim.bo[index].modified)
+  end)
+
   it('can take a CP932 hunk after restoring an ASCII line in the staged comparison', function()
     vim.bo[working].fileencoding = 'cp932'
     api.nvim_buf_set_lines(working, 0, -1, false, { 'one', '追加', 'kept' })

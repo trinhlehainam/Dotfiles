@@ -50,10 +50,12 @@ end
 ---@field base? integer
 ---@field fenc? string
 ---@field transfer? dotfiles.IndexTransfer
+---@field before? dotfiles.IndexTransfer Last observed transfer before this block
 
 ---@class dotfiles.IndexHistory
 ---@field tick integer
 ---@field replacements table<integer, boolean> Whole-buffer replacements by undo number
+---@field replacement_tick? integer Whole replacement with undo disabled
 ---@field written table<integer, {encoding: string, digest: string}> Previously staged versions
 ---@field index_digest? string Decoded text of the current non-ASCII index blob
 ---@field current? dotfiles.IndexTransfer
@@ -115,6 +117,29 @@ local function staged_version(encoding, text, digest)
   end
 end
 
+-- During undo and redo, curhead marks the block in motion and seq_cur
+-- still identifies the version we are leaving. Keep the source on the
+-- side we reach. A short history can prune the block before the next write.
+local function navigated_transfer(bufnr, history)
+  if not history.changes or not vim.bo[bufnr].modified then
+    return
+  end
+  local undo = vim.fn.undotree(bufnr)
+  for _, entry in ipairs(undo.entries) do
+    if entry.curhead then
+      local edit = history.changes[entry.seq]
+      if not edit then
+        break -- A later edit has not been observed in another comparison.
+      end
+      if entry.seq == undo.seq_cur then
+        return edit.before
+      end
+      return edit.transfer
+    end
+  end
+  return history.current
+end
+
 local function watch_index(bufnr, initial)
   ---@type dotfiles.IndexHistory
   local history = {
@@ -125,7 +150,7 @@ local function watch_index(bufnr, initial)
   }
   histories[bufnr] = history
   api.nvim_buf_attach(bufnr, false, {
-    on_lines = function(_, buf, _, first, old_end, new_end)
+    on_lines = function(_, buf, tick, first, old_end, new_end)
       -- :%diffget touches only differing ranges. A real replacement also
       -- copies the matching lines. No other lines are at risk in a one-line file.
       if
@@ -138,8 +163,15 @@ local function watch_index(bufnr, initial)
       -- Undo and redo replay a synced block. Reuse the original decision.
       local undo = vim.fn.undotree(buf)
       if undo.synced == 0 then
-        history.replacements[undo.seq_cur] = true
+        if next(undo.entries) then
+          history.replacements[undo.seq_cur] = true
+        else
+          history.replacement_tick = tick
+        end
       end
+    end,
+    on_changedtick = function(_, buf)
+      history.current = navigated_transfer(buf, history)
     end,
     on_detach = function()
       histories[bufnr] = nil
@@ -176,16 +208,25 @@ local function remember_edits(bufnr, file, index_changed)
   if index_changed then
     -- Line counts are relative to the old index. Keep the undo sources.
     for _, edit in pairs(changes) do
-      edit.transfer = nil
+      edit.transfer, edit.before = nil, nil
     end
   end
-  if not vim.bo[bufnr].modified and changes[undo.seq_cur] then
+  local modified = vim.bo[bufnr].modified
+  if not modified and changes[undo.seq_cur] then
     changes[undo.seq_cur].transfer = { hunks = {} }
   end
   history.current = nil
-  history.changes = next(changes) and changes or nil
+  -- An empty map tracks pending hunks when 'undolevels' is -1. Nil means
+  -- a write can use the current comparison without checking earlier edits.
+  history.changes = (modified or next(changes)) and changes or nil
   history.tick = api.nvim_buf_get_changedtick(bufnr)
   return undo, changes
+end
+
+-- With undo disabled, every edit has the same undo number. A replacement
+-- then belongs only to the buffer version that received it.
+local function whole_replacement(history, seq, tick)
+  return history.replacements[seq] or history.replacement_tick == tick
 end
 
 -- Binary stdout is essential here. text=true translates CRLF before we see it.
@@ -386,8 +427,9 @@ end
 
 -- A new copy after undo can have exactly the same text as the abandoned
 -- change. Inherit lines only from the current branch, up to the redo point.
-local function previous_hunks(undo, changes, origin)
-  local previous, unknown
+local function previous_hunks(undo, changes, origin, previous)
+  -- The last transfer can outlive its undo entry. Retain its surviving lines.
+  local unknown = previous and previous.unknown
   for _, entry in ipairs(undo.entries) do
     if entry.curhead then
       break
@@ -403,7 +445,7 @@ local function previous_hunks(undo, changes, origin)
 end
 
 ---@return dotfiles.IndexTransfer
-local function transfer_source(file, staged, undo, changes, replaced)
+local function transfer_source(file, staged, undo, changes, replaced, previous)
   local remaining = line_counts(staged)
   if not next(remaining) then
     return { hunks = {} }
@@ -433,7 +475,7 @@ local function transfer_source(file, staged, undo, changes, replaced)
     }
   end
 
-  local earlier, unknown = previous_hunks(undo, changes, origin)
+  local earlier, unknown = previous_hunks(undo, changes, origin, previous)
   -- A redo may be followed by another hunk before we see the redone text.
   -- If the readings differ, there is no safe way to divide up those lines.
   if unknown and not replaced then
@@ -477,14 +519,20 @@ local function pending_transfer(bufnr, file, staged)
   if history.tick == tick and (history.current or not vim.bo[bufnr].modified) then
     return history.current
   end
+  local previous = history.current
   local undo, changes = remember_edits(bufnr, file)
   if not vim.bo[bufnr].modified then
     return
   end
-  local replaced = history.replacements[undo.seq_cur]
-  local current = transfer_source(file, staged or buffer_text(bufnr), undo, changes, replaced)
-  if changes[undo.seq_cur] then
-    changes[undo.seq_cur].transfer = current
+  local replaced = whole_replacement(history, undo.seq_cur, tick)
+  local current =
+    transfer_source(file, staged or buffer_text(bufnr), undo, changes, replaced, previous)
+  local edit = changes[undo.seq_cur]
+  if edit then
+    if not edit.transfer then
+      edit.before = previous
+    end
+    edit.transfer = current
   end
   history.current = current
   return current
@@ -535,7 +583,7 @@ local function write_source(bufnr, file, staged, managed)
       and is_sjis(encoding) ~= is_sjis(fenc)
     then
       error(
-        'Diffview cannot combine these hunks. Undo the last transfer to stage the first one.'
+        'Diffview cannot combine these hunks. Keep only the first hunk to stage it.'
           .. ' To stage both, save the file in one encoding and stage it from the file panel.',
         0
       )
@@ -576,12 +624,12 @@ end
 
 -- Typing the original text back can leave 'modified' set. A conversion
 -- needs more evidence than a matching source and an ASCII-only hunk.
-local function keep_index_encoding(bufnr, file, staged, seq)
+local function keep_index_encoding(file, staged, replaced)
   local original = index_text(file):gsub('\n$', '')
   if original == staged then
     return true
   end
-  if histories[bufnr].replacements[seq] then
+  if replaced then
     return false
   end
   return ascii_edit(original, staged)
@@ -649,11 +697,19 @@ local function set_encoding(bufnr, file, writing)
     if staged then
       if source and saved ~= 'ascii' and saved ~= encoding then
         text = text or buffer_text(source)
-        if not managed and text == staged and keep_index_encoding(bufnr, file, staged, seq) then
+        local replaced = whole_replacement(history, seq, tick)
+        if not managed and text == staged and keep_index_encoding(file, staged, replaced) then
           encoding = saved
         end
       end
       saved = check_conversion(bufnr, file, encoding, staged, text, reference)
+      -- A partial change can keep the old bytes only while Git permits them.
+      if managed and saved == 'cp932' then
+        error(
+          'Git working-tree-encoding requires a UTF-8 index. Stage the whole file from the file panel.',
+          0
+        )
+      end
       if saved ~= 'ascii' then
         encoding = saved
       end

@@ -40,7 +40,9 @@ For Xdebug, match the port to your server and map its source directory to your l
 
 In a Git diff, writing the index pane stages the edited lines. Neovim preserves the staged file's LF or CRLF endings, final newline and UTF-8 byte order mark (BOM). Restoring the first hunk from a commit copies only the text, so the index keeps its own BOM. When a merge conflict includes the first line, accepting a side also takes the BOM inside its conflict markers.
 
-When Git manages `working-tree-encoding`, the index stays UTF-8. Otherwise, Diffview reads staged text as UTF-8 if it is valid in both UTF-8 and CP932 (Windows Shift-JIS). The same bytes can mean `¢` in one encoding and `ﾂ｢` in the other. Matching the working file cannot resolve that ambiguity.
+Git stores text as UTF-8 when `working-tree-encoding` is set. If the attribute takes effect while the index still contains CP932, Diffview refuses a partial write that would leave CP932 bytes in Git. The edits stay in the index pane. Review the complete working file and stage it from the file panel to let Git convert it.
+
+Without Git conversion, Diffview reads staged text as UTF-8 if it is valid in both UTF-8 and CP932 (Windows Shift-JIS). The same bytes can mean `¢` in one encoding and `ﾂ｢` in the other. Matching the working file cannot resolve that ambiguity.
 
 For a file you know is CP932, check both panes before taking hunks.
 
@@ -54,13 +56,13 @@ A cached diff takes text from the commit, even when the working file is open els
 
 An ASCII hunk keeps the index encoding even if the result now looks identical to the other pane. `:%diffget` only copies differences. If the last difference is an ASCII line, the command leaves the Japanese lines alone. A complete replacement can take the source encoding, including when it moves existing lines. Diffview requires a full text match before converting between UTF-8 and CP932.
 
-While the index buffer stays open, undo and redo keep each hunk's source across comparison switches. Returning to a previously staged version restores its encoding only if the text changes, for example when undo brings back a deleted Japanese line. Copying the same text again after undo starts a new change.
+While the index buffer stays open, pending hunks keep their source across comparison switches, even with undo disabled. Undo and redo restore a previous version's encoding only if the text changes, for example when undo brings back a deleted Japanese line. Copying the same text again after undo starts a new change.
 
 Staging the last working hunk can close the index buffer. Let the file panel refresh before editing again. To restore a deleted line, open the staged entry, copy the hunk from the commit pane and write the index pane.
 
 If the source was reloaded or Diffview cannot tell which pane supplied a later edit, undo the pending changes, check the sources and copy the intended text again.
 
-If new hunks need different encodings, undo the last transfer to stage the first one. A second write can still fail if it would convert part of the file. To stage both, combine the intended text in the working file, save it in one encoding, review the full diff and stage the file from the file panel.
+If new hunks need different encodings, keep only the first hunk to stage it. Undo the last transfer or remove it manually if undo is disabled. A second write can still fail if it would convert part of the file. To stage both, combine the intended text in the working file, save it in one encoding, review the full diff and stage the file from the file panel.
 
 If the edited text again matches the index, the index keeps its original encoding. To change only the encoding, BOM or final newline, review the working file and stage the whole file from the file panel. Also use the panel for mixed line endings, unsafe conversions and empty files shown as read-only placeholders.
 
