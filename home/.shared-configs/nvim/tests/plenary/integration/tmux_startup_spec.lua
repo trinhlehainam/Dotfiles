@@ -3,8 +3,9 @@ describe('tmux plugin startup', function()
   local home
 
   local function tmux(...)
-    local env = { HOME = home, XDG_CONFIG_HOME = home, TMUX = '' }
-    local command = { 'tmux', '-S', home .. '/tmux.sock', ... }
+    local path = home .. '/bin:' .. vim.env.PATH
+    local env = { HOME = home, XDG_CONFIG_HOME = home, TMUX = '', PATH = path }
+    local command = { vim.fn.exepath('tmux'), '-S', home .. '/tmux.sock', ... }
     return vim.system(command, { env = env, text = true, timeout = 5000 }):wait()
   end
 
@@ -25,7 +26,11 @@ describe('tmux plugin startup', function()
       '#!/usr/bin/env bash',
       'echo run >> "$HOME/runs"',
       '[ "$(wc -l < "$HOME/runs")" -lt 3 ] || exit 0',
-      'while [ ! -e "$HOME/continue" ]; do sleep 0.05; done',
+      -- after_each may delete the home folder before this loop sees the file. A killed test
+      -- run skips after_each, so stop waiting after 30 seconds as well.
+      'while [ -d "$HOME" ] && [ ! -e "$HOME/continue" ] && [ "$SECONDS" -lt 30 ]; do',
+      '  sleep 0.05',
+      'done',
       '"${BASH_SOURCE[0]}-child"',
       'touch "$HOME/finished"',
     }, tpm .. '/tpm')
@@ -45,7 +50,7 @@ describe('tmux plugin startup', function()
 
   local function start()
     -- The plugin manager waits for a file, so this returns only if it runs in the background.
-    local result = tmux('new-session', '-d', 'sleep 300')
+    local result = tmux('new-session', '-d', 'sleep 30')
     assert.equals(0, result.code, result.stderr)
     assert.is_true(vim.wait(5000, function()
       return runs() == 1
@@ -84,6 +89,25 @@ describe('tmux plugin startup', function()
     assert.equals(1, runs())
   end)
 
+  it('waits for plugins on tmux versions without -N', function()
+    local config = home .. '/.tmux.conf'
+    local lines = vim.fn.readfile(config)
+    for index, line in ipairs(lines) do
+      lines[index] = line:gsub('#{version}', '3.1c')
+    end
+    vim.fn.writefile(lines, config)
+    vim.fn.mkdir(home .. '/bin')
+    vim.fn.writefile({
+      '#!/bin/sh',
+      '[ "$1" != -N ] || exit 1',
+      'exec ' .. vim.fn.shellescape(vim.fn.exepath('tmux')) .. ' "$@"',
+    }, home .. '/bin/tmux')
+    vim.fn.setfperm(home .. '/bin/tmux', 'rwxr-xr-x')
+    vim.fn.writefile({}, home .. '/continue')
+    assert.equals(0, tmux('new-session', '-d', 'sleep 30').code)
+    assert.equals('yes', vim.trim(tmux('show-options', '-gqv', '@loaded').stdout))
+  end)
+
   it('opens the session picker while plugins are still loading', function()
     local sessionx = home .. '/.tmux/plugins/tmux-sessionx'
     vim.fn.mkdir(sessionx .. '/scripts', 'p')
@@ -115,7 +139,7 @@ describe('tmux plugin startup', function()
 
   it('reports a missing plugin manager on reload without covering the pane', function()
     vim.fn.delete(home .. '/.tmux/plugins/tpm/tpm')
-    assert.equals(0, tmux('new-session', '-d', 'sleep 300').code)
+    assert.equals(0, tmux('new-session', '-d', 'sleep 30').code)
     local client = attach()
     tmux('source-file', home .. '/.tmux.conf')
     local reported = vim.wait(5000, function()
