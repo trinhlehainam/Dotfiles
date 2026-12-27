@@ -78,6 +78,32 @@ describe('optional language project detection', function()
     assert.equals(root .. '/repo', find(buf, { 'biome.json' }))
   end)
 
+  it('keeps the leading slashes of a Windows network path in upward searches', function()
+    local original_parents, original_stat = vim.fs.parents, vim.uv.fs_stat
+    local probed, configured = {}, nil
+    vim.uv.fs_stat = function(path, on_done)
+      probed[#probed + 1] = path
+      vim.schedule(on_done)
+    end
+    vim.fs.parents = function()
+      return vim.iter({ '//server/share', '//server' })
+    end
+    require('utils.tool_root').is_configured(
+      '//server/share/a.tsx',
+      { '.toolrc' },
+      'tool',
+      function(found)
+        configured = found
+      end
+    )
+    vim.wait(5000, function()
+      return configured ~= nil
+    end, 1)
+    vim.fs.parents, vim.uv.fs_stat = original_parents, original_stat
+    assert.is_false(configured)
+    assert.same({ '//server/share/.toolrc', '//server/.toolrc' }, probed)
+  end)
+
   it('preserves upstream Biome monorepo roots and the project-pinned binary', function()
     local lspconfig = vim.env.LSPCONFIG_DIR or (vim.fn.stdpath('data') .. '/lazy/nvim-lspconfig')
     vim.opt.runtimepath:append(lspconfig)
