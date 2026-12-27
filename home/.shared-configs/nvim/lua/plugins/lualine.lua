@@ -23,6 +23,15 @@ return {
         .. ratio
     end
 
+    ---Without a source, lualine starts `git diff` on every buffer switch and save. Starting a
+    ---program blocks Neovim, for tens of milliseconds on Windows. gitsigns already has the counts.
+    ---https://github.com/nvim-lualine/lualine.nvim/wiki/Component-snippets#using-external-source-for-diff
+    local function diff_source()
+      local status = vim.b.gitsigns_status_dict
+      return status
+        and { added = status.added, modified = status.changed, removed = status.removed }
+    end
+
     require('lualine').setup({
       options = {
         icons_enabled = true,
@@ -39,6 +48,7 @@ return {
             end,
           },
         },
+        lualine_b = { 'branch', { 'diff', source = diff_source }, 'diagnostics' },
         lualine_x = {
           'encoding',
           {
