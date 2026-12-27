@@ -135,32 +135,114 @@ describe('csharpier command', function()
   end)
 
   it('searches once for the several questions of one save', function()
-    local open, opened = io.open, 0
-    io.open = function(...)
-      opened = opened + 1
-      return open(...)
+    local stat, count = vim.uv.fs_stat, 0
+    vim.uv.fs_stat = function(...)
+      count = count + 1
+      return stat(...)
     end
     command()
-    local first = opened
+    local first = count
     command()
-    io.open = open
+    vim.uv.fs_stat = stat
     assert.is_true(first > 0)
-    assert.equals(first, opened)
+    assert.equals(first, count)
   end)
 
-  it('lets dotnet decide when a manifest cannot be read', function()
-    local open = io.open
-    io.open = function(path, mode)
-      if vim.fs.basename(path) == 'dotnet-tools.json' then
-        return nil, 'Permission denied', 13
+  describe('with an unusual manifest', function()
+    local open, stat = io.open, vim.uv.fs_stat
+    local path, opened
+
+    before_each(function()
+      path = join(root, 'dotnet-tools.json')
+      opened = false
+      io.open = function(name, mode)
+        if vim.fs.basename(name) == 'dotnet-tools.json' then
+          opened = true
+          return nil, 'Opening a pipe would block here', 11
+        end
+        return open(name, mode)
       end
-      return open(path, mode)
+    end)
+
+    after_each(function()
+      io.open, vim.uv.fs_stat = open, stat
+    end)
+
+    local function fifo(target)
+      if vim.fn.has('win32') == 1 then
+        return false
+      end
+      assert.equals(0, system({ 'mkfifo', target }):wait().code)
+      return true
     end
-    local cmd = command()
-    io.open = open
-    assert.same(LOCAL, cmd)
-    assert.equals(1, checks)
+
+    it('lets dotnet decide without opening a pipe', function()
+      if fifo(path) then
+        assert.same(LOCAL, command())
+        assert.is_false(opened)
+      end
+    end)
+
+    it('lets dotnet decide without opening a link to a pipe', function()
+      if fifo(join(root, 'pipe')) then
+        assert(vim.uv.fs_symlink(join(root, 'pipe'), path))
+        assert.same(LOCAL, command())
+        assert.is_false(opened)
+      end
+    end)
+
+    it('lets dotnet decide without opening a directory', function()
+      vim.fn.mkdir(path)
+      assert.same(LOCAL, command())
+      assert.is_false(opened)
+    end)
+
+    it('lets dotnet decide without opening a huge file', function()
+      local file = assert(open(path, 'wb'))
+      file:write('{}', (' '):rep(1024 * 1024))
+      file:close()
+      assert.same(LOCAL, command())
+      assert.is_false(opened)
+    end)
+
+    it('lets dotnet decide when a manifest cannot be opened or examined', function()
+      manifest('dotnet-tools.json', 'dotnet-ef')
+      assert.same(LOCAL, command())
+      assert.is_true(opened)
+      io.open, elapsed = open, 2e9
+      assert.same(OWN, command())
+      vim.uv.fs_stat = function(name)
+        if vim.fs.basename(name) == 'dotnet-tools.json' then
+          return nil, 'EACCES: permission denied', 'EACCES'
+        end
+        return stat(name)
+      end
+      elapsed = 4e9
+      assert.same(LOCAL, command())
+    end)
+
+    it('does not look at manifests without dotnet', function()
+      programs.dotnet, programs['dotnet-csharpier'] = nil, true
+      if fifo(path) then
+        assert.same(OWN, command())
+        assert.is_false(opened)
+        assert.equals(0, checks)
+      end
+    end)
   end)
+
+  for name, text in pairs({
+    ['an escaped name'] = [[{ "tools": { "csharp\u0069er": {} } }]],
+    ['invalid JSON'] = '{ "tools": ',
+    ['no text'] = '',
+  }) do
+    it('lets dotnet decide about ' .. name, function()
+      local file = assert(io.open(join(root, 'dotnet-tools.json'), 'wb'))
+      file:write(text)
+      file:close()
+      assert.same(LOCAL, command())
+    end)
+  end
 
   it('works without dotnet', function()
     programs.dotnet = nil
