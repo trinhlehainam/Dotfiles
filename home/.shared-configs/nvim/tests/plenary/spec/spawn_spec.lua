@@ -115,6 +115,120 @@ describe('configs.spawn', function()
     assert.same({ 'tool' }, started)
   end)
 
+  unix_it('ignores clear_env without env, like luv', function()
+    script('good', 'good')
+    vim.env.PATH = path_of('good')
+    assert.equals('good', same_as_libuv('tool', { clear_env = true }).out)
+    local outputs = {}
+    for _, spawn in ipairs({ original_spawn, uv.spawn }) do
+      local pipe = assert(uv.new_pipe())
+      local text = ''
+      local handle =
+        assert(spawn('tool', { clear_env = true, stdio = { nil, pipe } }, function() end))
+      pipe:read_start(function(_, data)
+        text = data and text .. data or text
+        if not data then
+          pipe:close()
+          handle:close()
+          outputs[#outputs + 1] = text
+        end
+      end)
+      vim.wait(5000, function()
+        return pipe:is_closing()
+      end)
+    end
+    assert.same({ 'good\n', 'good\n' }, outputs)
+  end)
+
+  unix_it('continues past scripts whose interpreter cannot start', function()
+    script('good', 'good')
+    write(root .. '/directory/tool', { '#!' .. root })
+    write(root .. '/plain', {}, 420)
+    write(root .. '/not-executable/tool', { '#!' .. root .. '/plain' })
+    write(root .. '/nested/tool', { '#!' .. root .. '/directory/tool' })
+    -- The kernel takes the carriage return as part of the name.
+    write(root .. '/crlf/tool', { '#!/bin/sh\r', 'echo crlf' })
+    for _, dir in ipairs({ 'directory', 'not-executable', 'nested', 'crlf' }) do
+      vim.env.PATH = path_of(dir, 'good')
+      assert.equals('good', same_as_libuv('tool').out, dir)
+      assert.same({ 'tool' }, started)
+    end
+  end)
+
+  unix_it('starts a script through another script', function()
+    write(root .. '/interpreter', { '#!/bin/sh', 'echo nested' })
+    write(root .. '/nested/tool', { '#! ' .. root .. '/interpreter' })
+    vim.env.PATH = path_of('nested')
+    assert.equals('nested', same_as_libuv('tool').out)
+    assert.same({ root .. '/nested/tool' }, started)
+  end)
+
+  unix_it('accepts an interpreter line without a final newline', function()
+    write(root .. '/good/tool', {})
+    local file = assert(io.open(root .. '/good/tool', 'wb'))
+    file:write('#!/bin/sh')
+    file:close()
+    vim.env.PATH = path_of('good')
+    assert.equals(0, same_as_libuv('tool').code)
+    assert.same({ root .. '/good/tool' }, started)
+  end)
+
+  unix_it('continues past a binary whose loader is missing', function()
+    if vim.fn.has('linux') == 0 then
+      return
+    end
+    local source = assert(io.open(uv.fs_realpath(vim.fn.exepath('env')), 'rb'))
+    local binary = source:read('*a')
+    source:close()
+    local broken, count = binary:gsub('(/ld%-)%w', '%1#', 1)
+    if count == 0 then
+      return -- Static binaries have no loader.
+    end
+    script('good', 'good')
+    for dir, content in pairs({ intact = binary, broken = broken }) do
+      write(root .. '/' .. dir .. '/tool', {})
+      local file = assert(io.open(root .. '/' .. dir .. '/tool', 'wb'))
+      file:write(content)
+      file:close()
+    end
+    vim.env.PATH = path_of('broken', 'good')
+    assert.equals('good', same_as_libuv('tool').out)
+    assert.same({ 'tool' }, started)
+    vim.env.PATH = path_of('intact', 'good')
+    assert.equals(0, same_as_libuv('tool').code)
+    assert.same({ root .. '/intact/tool' }, started)
+  end)
+
+  unix_it('leaves unknown formats and changes of user to libuv', function()
+    write(root .. '/text/tool', { 'echo text' })
+    script('good', 'good')
+    vim.env.PATH = path_of('text', 'good')
+    assert.equals('ENOEXEC', same_as_libuv('tool').error)
+    assert.same({ 'tool' }, started)
+
+    vim.env.PATH = path_of('good')
+    for _, id in ipairs({ { uid = uv.getuid() }, { gid = uv.getgid() } }) do
+      started = {}
+      local done = false
+      local handle = uv.spawn('tool', id, function()
+        done = true
+      end)
+      assert.same({ 'tool' }, started)
+      if handle then
+        vim.wait(5000, function()
+          return done
+        end)
+        handle:close()
+      end
+    end
+  end)
+
+  unix_it('installs only once', function()
+    local before = uv.spawn
+    require('configs.spawn').setup()
+    assert.equals(before, uv.spawn)
+  end)
+
   unix_it('searches the PATH given to the child', function()
     script('editor', 'editor')
     script('child', 'child')
