@@ -164,26 +164,13 @@ local function clear_unused_reference_diagnostics(bufnr)
   end
 end
 
----@param state dotfiles.IntelephenseUnusedRefsState
-local function reset_unused_reference_refresh_timer(state)
-  local timer = state.timer
-  if not timer then
-    return
-  end
-
-  state.timer = nil
-  if timer:is_closing() then
-    return
-  end
-
-  timer:stop()
-  timer:close()
-end
-
 ---Stop the timer and the running refresh. The old hints stay and move with the text.
 ---@param state dotfiles.IntelephenseUnusedRefsState
 local function cancel_unused_reference_refresh(state)
-  reset_unused_reference_refresh_timer(state)
+  if state.timer and not state.timer:is_closing() then
+    state.timer:close()
+  end
+  state.timer = nil
   state.refresh_seq = state.refresh_seq + 1
   local running = state.running
   -- Cleared first, so that LspRequest can tell a cancellation from outside.
@@ -395,15 +382,10 @@ local function refresh_unused_reference_diagnostics(bufnr, client, state)
 
     lenses = lenses or {}
     reuse_rendered_counts(lenses, get_cached_codelenses(bufnr, client.id), state.replaced)
-    local unresolved = {}
-    if client:supports_method(Methods.codeLens_resolve, bufnr) then
-      for index, lens in ipairs(lenses) do
-        if not lens.command then
-          unresolved[#unresolved + 1] = index
-        end
-      end
-    end
-
+    local can_resolve = client:supports_method(Methods.codeLens_resolve, bufnr)
+    local unresolved = vim.tbl_filter(function(index)
+      return can_resolve and not lenses[index].command
+    end, vim.tbl_keys(lenses))
     local pending = #unresolved
     if pending == 0 then
       publish(lenses)
