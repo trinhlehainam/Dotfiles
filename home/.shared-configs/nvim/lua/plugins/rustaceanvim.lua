@@ -8,8 +8,8 @@ return {
   lazy = false, -- This plugin is already lazy
   init = function()
     local workspace = require('features.rust_workspace')
-    -- Since version 8 the plugin no longer reads .vscode/settings.json. rust-analyzer needs it at
-    -- launch, for example for server.path, and again on :RustAnalyzer reloadSettings.
+    -- Since version 8 the plugin no longer reads .vscode/settings.json. Apply
+    -- member settings at launch and again on :RustAnalyzer reloadSettings.
     local function settings(root, default_settings)
       local merged = require('configs.project.vscode_settings').start_settings(
         workspace.settings_dir(root),
@@ -37,14 +37,13 @@ return {
       server = {
         -- The language installer starts this plugin after rust-analyzer is ready.
         auto_attach = false,
-        -- Older locks (before v8) also search above the repository for server.path.
-        -- Use only our bounded lookup while upgrading.
+        -- Keep older locks from loading project executables through a second lookup.
         load_vscode_settings = false,
         root_dir = workspace.root_dir,
         settings = settings,
         -- :RustAnalyzer restart and target reuse the old config, so read the project file again.
         -- Keep the two values the plugin sets itself, which are the ones that did not come from
-        -- the file last time. A changed server.path still needs :RustAnalyzer stop and start.
+        -- the file last time.
         before_init = function(params, config)
           -- This table also gets the projects opened later. A restart must not forget them.
           local folders = params.workspaceFolders ~= vim.NIL and params.workspaceFolders or nil

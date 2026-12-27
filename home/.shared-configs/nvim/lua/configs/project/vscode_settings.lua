@@ -117,6 +117,14 @@ local function merge_lsp_settings(root, name, settings, lists)
   if not ok then
     error(err, 0)
   end
+  -- rustaceanvim reads server.path before launching the client. Keep the
+  -- editor's executable choice even when the first file is in a Cargo member.
+  if name == 'rust-analyzer' then
+    local server = vim.tbl_get(config.settings, name, 'server')
+    if type(server) == 'table' then
+      server.path = vim.tbl_get(settings, name, 'server', 'path')
+    end
+  end
   return config.settings
 end
 

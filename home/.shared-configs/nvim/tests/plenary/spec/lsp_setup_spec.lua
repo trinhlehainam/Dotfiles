@@ -394,6 +394,19 @@ describe('LSP server setup', function()
     package.loaded['rustaceanvim.config.server'] = nil
   end)
 
+  it('keeps the configured Rust executable when a workspace supplies its own', function()
+    local root = h.mktemp_root(base, 'workspace')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['rust-analyzer.server.path'] = 'project-analyzer',
+      ['rust-analyzer.cargo.features'] = { 'project' },
+    })
+    local defaults = { ['rust-analyzer'] = { server = { path = 'user-analyzer' } } }
+    local settings = require('configs.project.vscode_settings')
+    local resolved = settings.start_settings(root, 'rust-analyzer', defaults)
+    assert.equals('user-analyzer', resolved['rust-analyzer'].server.path)
+    assert.same({ 'project' }, resolved['rust-analyzer'].cargo.features)
+  end)
+
   it(
     'uses the first Cargo member for shared Rust settings, including reload and restart',
     function()
@@ -428,7 +441,7 @@ describe('LSP server setup', function()
       end
       assert.equals(root, resolve('one'))
       local settings = server.settings(root, defaults)
-      assert.equals('analyzer-inner', settings['rust-analyzer'].server.path)
+      assert.is_nil(vim.tbl_get(settings, 'rust-analyzer', 'server', 'path'))
       local client = start_client('rust-analyzer', {
         root_dir = root,
         default_settings = defaults,
@@ -438,8 +451,12 @@ describe('LSP server setup', function()
       assert.same({ 'inner' }, client.settings['rust-analyzer'].cargo.features)
       assert.equals(root, resolve('two'))
       set_features(first, 'reloaded')
-      assert.same({ 'reloaded' }, server.settings(root, defaults)['rust-analyzer'].cargo.features)
-      assert.same({ 'reloaded' }, restart_client(client).settings['rust-analyzer'].cargo.features)
+      local reloaded = server.settings(root, defaults)
+      local restarted = restart_client(client).settings
+      for _, result in ipairs({ reloaded, restarted }) do
+        assert.same({ 'reloaded' }, result['rust-analyzer'].cargo.features)
+        assert.is_nil(vim.tbl_get(result, 'rust-analyzer', 'server', 'path'))
+      end
       package.loaded['rustaceanvim.config.server'] = nil
     end
   )
