@@ -50,11 +50,13 @@ For a file you know is CP932, check both panes before taking hunks.
 
 The choice stays with the open index buffer. A cached diff that shares it reads the commit as CP932 too, even if you open that diff later. If the source is incompatible, switching tabs or reloading the source cannot repair a hunk already copied. Undo the pending index edits, check the source, run `:DiffviewIndexCP932` again and copy the hunk anew. Close the views for that file and reopen the diff to return to automatic detection.
 
-A cached diff takes text from the commit, even when the working file is open elsewhere. The staged and unstaged entries can share an index buffer. You can restore an ASCII line in one entry and take a Japanese hunk in the other. If a partial result combines new non-ASCII text from different encodings, write the hunks separately. A refused write leaves your edits in the pane so you can undo the last transfer.
+A cached diff takes text from the commit, even when the working file is open elsewhere. The staged and unstaged entries can share an index buffer. You can restore an ASCII line in one entry and take a Japanese hunk in the other.
 
-Edits to ASCII-only lines and deletions can keep the original encoding. Converting between UTF-8 and CP932 requires the complete text of the source pane. A full copy replaces earlier hunks, even when some lines match. It keeps its source encoding when you switch comparisons before writing, including when you only moved existing Japanese lines.
+An ASCII hunk keeps the index encoding even if the result now looks identical to the other pane. `:%diffget` only copies differences. If the last difference is an ASCII line, the command leaves the Japanese lines alone. A complete replacement can take the source encoding, including when it moves existing lines. Diffview requires a full text match before converting between UTF-8 and CP932.
 
-Undoing a later edit restores the source of the earlier hunk. If you undo the hunk itself and copy the same text from the other pane, Diffview checks the new copy against that pane. If the source changes before you write, check both panes and copy the intended text again.
+Undo and redo keep the original source of a hunk across comparison switches. Returning to an earlier staged version also restores its encoding, even after writing a deletion of the last Japanese line. Undoing a hunk and copying the same text from the other pane starts a new change. If the source was reloaded or Diffview cannot tell which pane supplied a later edit, undo the pending changes, check the sources and copy the intended text again.
+
+If new hunks need different encodings, undo the last transfer to stage the first one. A second write can still fail if it would convert part of the file. To stage both, combine the intended text in the working file, save it in one encoding, review the full diff and stage the file from the file panel.
 
 If the edited text again matches the index, the index keeps its original encoding. To change only the encoding, BOM or final newline, review the working file and stage the whole file from the file panel. Also use the panel for mixed line endings, unsafe conversions and empty files shown as read-only placeholders.
 

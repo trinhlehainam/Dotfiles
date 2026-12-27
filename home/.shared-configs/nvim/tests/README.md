@@ -17,7 +17,7 @@ make test SPEC=tests/plenary/spec/project_detection_spec.lua NVIM=/path/to/nvim
 
 For staging changes, run `make test-nvim SPEC=tests/plenary/spec/diffview_write_spec.lua`. It writes through Diffview-plus in disposable Git repositories and compares raw index bytes for BOM restoration, [explicit CP932 selection](../doc/project-settings.md#staging-with-diffview), shared panes and line endings under `core.autocrlf=input` and `true`.
 
-The companion `git_diffview_codelens_spec.lua` covers display, merge conflicts, undo and buffer selection. It uses a directory junction on Windows and a directory symlink on macOS and Linux. On native Windows, the full runner allows 240 seconds for the write tests and 90 seconds for the hook tests because both start many Git processes. Other specs retain the 50-second limit.
+The companion `git_diffview_codelens_spec.lua` covers display, merge conflicts, undo and buffer selection. It uses a directory junction on Windows and a directory symlink on macOS and Linux. On native Windows, the full runner allows six minutes for the write tests and 90 seconds for the hook tests because both start many Git processes. Other specs retain the 50-second limit.
 
 After updating Snacks, run `make test-nvim SPEC=tests/plenary/spec/snacks_notifier_spec.lua`. It checks the rendered height for wide characters and blank lines, the screen column after a tab across a wrap, and the original text in notification history. Set `SNACKS_DIR` for a nonstandard checkout.
 

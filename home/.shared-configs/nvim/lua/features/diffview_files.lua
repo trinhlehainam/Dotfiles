@@ -40,13 +40,26 @@ end
 ---@class dotfiles.IndexTransfer
 ---@field base? integer
 ---@field digest? string Text identity within one undo entry
+---@field unknown? boolean An unobserved redo from another encoding was edited again
 ---@field conversion? boolean The whole pane matched a differently encoded source
 ---@field hunks? {base?: integer, fenc?: string, lines: table<string, integer>}[]
 
 -- Keep undo history in Lua. Storing all the line counts in vim.b would
 -- copy them between Lua and Vimscript every time a window is entered.
----@type table<integer, {tick: integer, current: dotfiles.IndexTransfer, changes: table<integer, dotfiles.IndexTransfer>}>
-local pending = {}
+---@class dotfiles.IndexEdit
+---@field base? integer
+---@field fenc? string
+---@field transfer? dotfiles.IndexTransfer
+
+---@class dotfiles.IndexHistory
+---@field tick integer
+---@field replacements table<integer, boolean> Whole-buffer replacements by undo number
+---@field written table<integer, {encoding: string, digest: string}> Previously staged versions
+---@field current? dotfiles.IndexTransfer
+---@field changes? table<integer, dotfiles.IndexEdit>
+
+---@type table<integer, dotfiles.IndexHistory>
+local histories = {}
 
 ---@class dotfiles.IndexFile
 ---@field path string
@@ -92,6 +105,87 @@ local function source_buffer(file, comparison)
   return working, working and vim.bo[working].fileencoding
 end
 
+-- Undo can bring back a non-ASCII line after a write left only ASCII in Git.
+-- Check the text too. Undo number zero can refer to a different version after
+-- pruning, and multiple programmatic changes can share one undo number.
+local function staged_version(encoding, text, digest)
+  if encoding ~= 'ascii' then
+    return { encoding = encoding, digest = digest or vim.fn.sha256(text) }
+  end
+end
+
+local function watch_index(bufnr, initial)
+  ---@type dotfiles.IndexHistory
+  local history = {
+    tick = api.nvim_buf_get_changedtick(bufnr),
+    replacements = {},
+    written = { [0] = initial },
+  }
+  histories[bufnr] = history
+  api.nvim_buf_attach(bufnr, false, {
+    on_lines = function(_, buf, _, first, old_end, new_end)
+      -- :%diffget touches only differing ranges. A real replacement also
+      -- copies the matching lines. No other lines are at risk in a one-line file.
+      if
+        first ~= 0
+        or (old_end == 1 and new_end == 1)
+        or new_end ~= api.nvim_buf_line_count(buf)
+      then
+        return
+      end
+      -- Undo and redo replay a synced block. Reuse the original decision.
+      local undo = vim.fn.undotree(buf)
+      if undo.synced == 0 then
+        history.replacements[undo.seq_cur] = true
+      end
+    end,
+    on_detach = function()
+      histories[bufnr] = nil
+    end,
+  })
+end
+
+-- Keep only reachable entries, including redo branches. A clean pane after
+-- undo can still have a redo from the comparison we are about to leave.
+local function record_changes(entries, old, changes, file)
+  for _, entry in ipairs(entries) do
+    changes[entry.seq] = old[entry.seq] or { base = file.base, fenc = file.fenc }
+    if entry.alt then
+      record_changes(entry.alt, old, changes, file)
+    end
+  end
+end
+
+local function remember_edits(bufnr, file, index_changed)
+  local history = histories[bufnr]
+  local undo = vim.fn.undotree(bufnr)
+  local changes = {}
+  record_changes(undo.entries, history.changes or {}, changes, file)
+  for seq in pairs(history.replacements) do
+    if not changes[seq] then
+      history.replacements[seq] = nil
+    end
+  end
+  for seq in pairs(history.written) do
+    if seq ~= 0 and not changes[seq] then
+      history.written[seq] = nil
+    end
+  end
+  if index_changed then
+    -- Line counts are relative to the old index. Keep the undo sources.
+    for _, edit in pairs(changes) do
+      edit.transfer = nil
+    end
+  end
+  if not vim.bo[bufnr].modified and changes[undo.seq_cur] then
+    changes[undo.seq_cur].transfer = { hunks = {} }
+  end
+  history.current = nil
+  history.changes = next(changes) and changes or nil
+  history.tick = api.nvim_buf_get_changedtick(bufnr)
+  return undo, changes
+end
+
 -- Binary stdout is essential here. text=true translates CRLF before we see it.
 local function git(file, ...)
   local command = vim.list_extend(vim.deepcopy(file.git), { '--literal-pathspecs', ... })
@@ -123,6 +217,38 @@ local function keeps_non_ascii(source, staged)
     end
   end
   return true
+end
+
+-- Compare the non-ASCII lines and the gaps between them. An insertion
+-- or deletion in an ASCII hunk can shift later lines. A move can shorten
+-- the gap on one side of a Japanese line and lengthen it on the other.
+local function ascii_edit(original, staged)
+  local function lines(text)
+    local next_line = (text .. '\n'):gmatch('([^\n]*)\n')
+    return function()
+      local gap = 0
+      local line = next_line()
+      while line and is_ascii(line) do
+        gap = gap + 1
+        line = next_line()
+      end
+      return line, gap
+    end
+  end
+  local before, after = lines(original), lines(staged)
+  local added, removed
+  while true do
+    local old, old_gap = before()
+    local new, new_gap = after()
+    added = added or new_gap > old_gap
+    removed = removed or new_gap < old_gap
+    if old ~= new or (added and removed) then
+      return false
+    end
+    if not old then
+      return true
+    end
+  end
 end
 
 -- Clear the plugin's initial undo entry. Otherwise u followed by :w stages an empty file.
@@ -212,7 +338,7 @@ local function select_cp932(bufnr)
   end
   file.encoding = 'cp932'
   file.explicit_cp932 = true
-  pending[bufnr] = nil
+  remember_edits(bufnr, file, true)
   file.source, file.fenc = source_buffer(file)
   bo.fileencoding = file.encoding
   vim.b[bufnr].diffview_index = file
@@ -258,37 +384,46 @@ end
 
 -- A new copy after undo can have exactly the same text as the abandoned
 -- change. Inherit lines only from the current branch, up to the redo point.
-local function previous_hunks(undo, changes)
-  local previous
+local function previous_hunks(undo, changes, origin)
+  local previous, unknown
   for _, entry in ipairs(undo.entries) do
     if entry.curhead then
       break
     end
-    previous = changes[entry.seq] or previous
+    local edit = changes[entry.seq]
+    if edit.transfer then
+      previous, unknown = edit.transfer, edit.transfer.unknown
+    elseif is_sjis(edit.fenc) ~= is_sjis(origin.fenc) then
+      unknown = true
+    end
   end
-  return previous and previous.hunks or {}
+  return previous and previous.hunks or {}, unknown
 end
 
 ---@return dotfiles.IndexTransfer
-local function transfer_source(file, staged, undo, changes)
+local function transfer_source(file, staged, undo, changes, replaced)
   local remaining = line_counts(staged)
   if not next(remaining) then
     return { hunks = {} }
   end
   -- A single undo block can include more than one programmatic edit.
   local digest = vim.fn.sha256(staged)
-  local saved = changes[undo.seq_cur]
+  local edit = changes[undo.seq_cur]
+  local saved = edit and edit.transfer
   if saved and saved.digest == digest then
     return saved
   end
+  -- A redo inherits its original comparison. A further edit inside an
+  -- already observed undo block belongs to the comparison now on screen.
+  local origin = not saved and edit or file
   if file.encoding ~= 'ascii' then
     take_lines(remaining, line_counts(index_text(file)))
   end
   if not next(remaining) then
     -- Moving lines can complete a conversion without adding new text.
-    local buf, encoding = source_buffer(file)
+    local buf, encoding = source_buffer(file, origin)
     return {
-      base = file.base,
+      base = origin.base,
       digest = digest,
       conversion = buf
         and is_sjis(encoding) ~= is_sjis(file.encoding)
@@ -296,18 +431,11 @@ local function transfer_source(file, staged, undo, changes)
     }
   end
 
-  local earlier = previous_hunks(undo, changes)
-  if next(earlier) and not file.explicit_cp932 then
-    -- A full copy replaces earlier hunks, even when some lines coincide.
-    -- A visit without an edit must never claim the other pane's text.
-    local buf, encoding = source_buffer(file)
-    if
-      buf
-      and (encoding == '' or encoding == 'utf-8' or is_sjis(encoding))
-      and buffer_text(buf) == staged
-    then
-      earlier = {}
-    end
+  local earlier, unknown = previous_hunks(undo, changes, origin)
+  -- A redo may be followed by another hunk before we see the redone text.
+  -- If the readings differ, there is no safe way to divide up those lines.
+  if unknown and not replaced then
+    return { digest = digest, unknown = true }
   end
   local hunks = {}
   for _, old in ipairs(earlier) do
@@ -316,28 +444,55 @@ local function transfer_source(file, staged, undo, changes)
       table.insert(hunks, { base = old.base, fenc = old.fenc, lines = lines })
     end
   end
+  if next(hunks) and not file.explicit_cp932 then
+    -- An ASCII hunk can complete a match without touching the lines copied
+    -- earlier. Do not change their encoding on the strength of that match.
+    local buf, encoding = source_buffer(file, origin)
+    local keeps_encoding = file.encoding ~= 'ascii' and is_sjis(encoding) == is_sjis(file.encoding)
+    if
+      buf
+      and (replaced or keeps_encoding or next(remaining))
+      and (encoding == '' or encoding == 'utf-8' or is_sjis(encoding))
+      and buffer_text(buf) == staged
+    then
+      for _, hunk in ipairs(hunks) do
+        for line, count in pairs(hunk.lines) do
+          remaining[line] = (remaining[line] or 0) + count
+        end
+      end
+      hunks = {}
+    end
+  end
   if next(remaining) then
-    table.insert(hunks, { base = file.base, fenc = file.fenc, lines = remaining })
+    table.insert(hunks, { base = origin.base, fenc = origin.fenc, lines = remaining })
   end
   return { digest = digest, hunks = hunks }
 end
 
 local function pending_transfer(bufnr, file, staged)
   local tick = api.nvim_buf_get_changedtick(bufnr)
-  local state = pending[bufnr]
-  if state and state.tick == tick then
-    return state.current
+  local history = histories[bufnr]
+  if history.tick == tick and (history.current or not vim.bo[bufnr].modified) then
+    return history.current
   end
-  local undo = vim.fn.undotree(bufnr)
-  local changes = state and state.changes or {}
-  local current = transfer_source(file, staged or buffer_text(bufnr), undo, changes)
-  changes[undo.seq_cur] = current
-  pending[bufnr] = { tick = tick, current = current, changes = changes }
+  local undo, changes = remember_edits(bufnr, file)
+  if not vim.bo[bufnr].modified then
+    return
+  end
+  local replaced = history.replacements[undo.seq_cur]
+  local current = transfer_source(file, staged or buffer_text(bufnr), undo, changes, replaced)
+  if changes[undo.seq_cur] then
+    changes[undo.seq_cur].transfer = current
+  end
+  history.current = current
   return current
 end
 
 local function write_source(bufnr, file, staged, managed)
   local transfer = pending_transfer(bufnr, file, staged)
+  if transfer.unknown and not managed then
+    error('Diffview cannot trace edits made after redo. Undo them and copy again.', 0)
+  end
   if not transfer.hunks then
     local buf, encoding = source_buffer(file, transfer)
     local text
@@ -378,7 +533,8 @@ local function write_source(bufnr, file, staged, managed)
       and is_sjis(encoding) ~= is_sjis(fenc)
     then
       error(
-        'Diffview cannot combine these hunks. Undo the last transfer and write them separately.',
+        'Diffview cannot combine these hunks. Undo the last transfer to stage the first one.'
+          .. ' To stage both, save the file in one encoding and stage it from the file panel.',
         0
       )
     end
@@ -416,8 +572,28 @@ local function check_conversion(bufnr, file, encoding, staged, source_text, refe
   return encoding
 end
 
--- Remember the source reading even for non-ASCII indexes. Writes in the
--- same comparison normally need neither an index lookup nor a source scan.
+-- Typing the original text back can leave 'modified' set. A conversion
+-- needs more evidence than a matching source and an ASCII-only hunk.
+local function keep_index_encoding(bufnr, file, staged, seq)
+  local original = index_text(file):gsub('\n$', '')
+  if original == staged then
+    return true
+  end
+  if histories[bufnr].replacements[seq] then
+    return false
+  end
+  return ascii_edit(original, staged)
+end
+
+local function change_number(bufnr)
+  if api.nvim_get_current_buf() == bufnr then
+    return vim.fn.changenr()
+  end
+  return vim.fn.undotree(bufnr).seq_cur
+end
+
+-- A normal write within one comparison needs no undo walk or index lookup.
+-- Remember the original reading in case the source later changes.
 local function set_encoding(bufnr, file, writing)
   local bo = vim.bo[bufnr]
   local staged = writing and bo.modified and buffer_text(bufnr) or nil
@@ -426,18 +602,33 @@ local function set_encoding(bufnr, file, writing)
   local source, fenc = source_buffer(file)
   local reference = file.base
   local unchanged = file.source == (source or -1) and file.fenc == fenc
+  local history = histories[bufnr]
+  local tick = api.nvim_buf_get_changedtick(bufnr)
+  local seq = staged and change_number(bufnr)
+  local prior = seq and not file.explicit_cp932 and history.written[seq]
+  local digest = prior and vim.fn.sha256(staged)
   if not bo.modified then
-    pending[bufnr] = nil
+    if not unchanged and history.tick ~= tick then
+      remember_edits(bufnr, file)
+    end
     file.source, file.fenc = source or -1, fenc
   end
-  if staged or (encoding == 'ascii' and (writing or not unchanged)) then
+  if prior and digest == prior.digest then
+    -- The exact version was already validated. Git attributes still win.
+    saved = prior.encoding
+    if saved == 'cp932' and git_converts(file) then
+      saved = 'utf-8'
+    end
+    encoding = saved
+  elseif staged or (encoding == 'ascii' and (writing or not unchanged)) then
     -- Git attributes can change while the diff is open. Recheck on write.
-    local managed = (file.explicit_cp932 or is_sjis(fenc) or pending[bufnr]) and git_converts(file)
+    local managed = (file.explicit_cp932 or saved == 'cp932' or is_sjis(fenc) or history.changes)
+      and git_converts(file)
     if file.explicit_cp932 and managed then
       error('Git working-tree-encoding changed. Reopen the diff before staging.', 0)
     end
     local text
-    if staged and (pending[bufnr] or file.explicit_cp932 or not unchanged) then
+    if staged and (history.changes or file.explicit_cp932 or not unchanged) then
       source, fenc, reference, text = write_source(bufnr, file, staged, managed)
     end
     local cp932 = saved == 'cp932'
@@ -453,8 +644,7 @@ local function set_encoding(bufnr, file, writing)
     if staged then
       if source and saved ~= 'ascii' and saved ~= encoding then
         text = text or buffer_text(source)
-        -- Retyping the original text sets 'modified' but stages no hunk.
-        if not managed and text == staged and index_text(file):gsub('\n$', '') == staged then
+        if not managed and text == staged and keep_index_encoding(bufnr, file, staged, seq) then
           encoding = saved
         end
       end
@@ -475,7 +665,11 @@ local function set_encoding(bufnr, file, writing)
     bo.fileencoding = encoding
   end
   vim.b[bufnr].diffview_index = file
-  return saved
+  if seq and not file.explicit_cp932 then
+    local transfer = history.tick == tick and history.current
+    return saved, seq, staged_version(saved, staged, digest or (transfer and transfer.digest))
+  end
+  return saved, seq
 end
 
 local function load_index(bufnr, file)
@@ -497,8 +691,15 @@ local function load_index(bufnr, file)
   bo.fileformat = dos and 'dos' or 'unix'
   local encoding, text, exact = decode(bytes)
   file.encoding = encoding
+  if encoding ~= 'ascii' then
+    if dos then
+      text = text:gsub('\r\n', '\n')
+    end
+    if bo.endofline then
+      text = text:sub(1, -2)
+    end
+  end
   if encoding == 'cp932' then
-    text = text:gsub('\r\n', '\n'):gsub('\n$', '')
     reset_index(bufnr, -1, vim.split(text, '\n', { plain = true }))
   else
     local first = api.nvim_buf_get_lines(bufnr, 0, 1, false)
@@ -508,12 +709,8 @@ local function load_index(bufnr, file)
     reset_index(bufnr, 1, first)
   end
   assert(exact, 'Diffview cannot round-trip the original CP932 bytes. Staging is disabled.')
+  watch_index(bufnr, staged_version(encoding, text))
   set_encoding(bufnr, file, false)
-  api.nvim_buf_attach(bufnr, false, {
-    on_detach = function()
-      pending[bufnr] = nil
-    end,
-  })
   api.nvim_buf_create_user_command(bufnr, 'DiffviewIndexCP932', function()
     try_selection(select_cp932, bufnr)
   end, { desc = 'Read ambiguous index bytes as CP932 before staging hunks' })
@@ -557,12 +754,18 @@ local function guard_write(adapter)
     local bufnr = entry.bufnr
     local file = vim.b[bufnr].diffview_index
     assert(file, 'Diffview cannot safely write this index buffer')
-    local encoding = set_encoding(bufnr, file, true)
+    local encoding, seq, version = set_encoding(bufnr, file, true)
     local result = stage(writer, entry)
-    if api.nvim_buf_is_valid(bufnr) and not vim.bo[bufnr].modified then
+    local history = histories[bufnr]
+    if history and not vim.bo[bufnr].modified then
       file.encoding = encoding
+      if seq then
+        history.written[seq] = version
+        if history.changes then
+          remember_edits(bufnr, file, true)
+        end
+      end
       file.source, file.fenc = source_buffer(file)
-      pending[bufnr] = nil
       vim.b[bufnr].diffview_index = file
     end
     return result
@@ -579,9 +782,7 @@ local function prepare_index(bufnr, ctx, view)
   local base = ctx.symbol == 'b' and vim.tbl_get(view, 'cur_layout', 'a', 'file', 'bufnr') or nil
   if file then
     if file.base ~= base then
-      if modified then
-        pending_transfer(bufnr, file)
-      end
+      pending_transfer(bufnr, file)
       file.base = base
       if file.explicit_cp932 and base then
         try_selection(select_commit_cp932, base)

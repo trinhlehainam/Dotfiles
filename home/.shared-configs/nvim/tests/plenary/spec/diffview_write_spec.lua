@@ -481,6 +481,87 @@ describe('Diffview index writes', function()
     end
   )
 
+  local function navigate(command)
+    api.nvim_buf_call(index, function()
+      vim.cmd('silent ' .. command)
+    end)
+  end
+
+  it('restores the original source on redo after revisiting a clean index', function()
+    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { '日本', 'rest' })
+    load_index('old\nrest\n', { 'old', 'rest' }, { cp932, 'rest' })
+    api.nvim_buf_set_lines(index, 0, 1, false, { '日本' })
+    show_comparison()
+    navigate('undo')
+    assert.is_false(vim.bo[index].modified)
+    show_comparison(base)
+    show_comparison()
+    navigate('redo')
+    assert.equals(cp932 .. '\nrest\n', stage())
+    -- A write can change the index baseline while redo is still possible.
+    navigate('undo')
+    assert.equals('old\nrest\n', stage())
+    navigate('redo')
+    assert.equals(cp932 .. '\nrest\n', stage())
+  end)
+
+  it('remembers a commit hunk undone before the first comparison switch', function()
+    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { '追加', 'rest' })
+    load_index('rest\n', { 'rest' }, { cp932, 'rest' })
+    api.nvim_buf_set_lines(index, 0, 0, false, { '日本' })
+    navigate('undo')
+    show_comparison()
+    navigate('redo')
+    assert.equals(cp932 .. '\nrest\n', stage())
+  end)
+
+  it('does not trust a redone hunk after the working file was read again as CP932', function()
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { '日本', 'rest' })
+    load_index('rest\n', { 'rest' })
+    api.nvim_buf_set_lines(index, 0, 0, false, { '日本' })
+    navigate('undo')
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, 1, false, { vim.iconv('日本', 'cp932', 'utf-8') })
+    show_comparison()
+    navigate('redo')
+    local ok, err = pcall(stage)
+    assert.is_false(ok)
+    assert.matches('reading changed', err)
+    assert.equals('rest\n', git('show', ':' .. path))
+    assert.is_true(vim.bo[index].modified)
+  end)
+
+  it('keeps the commit reading when only an ASCII hunk completes a working match', function()
+    local function cp932(text)
+      return vim.iconv(text, 'utf-8', 'cp932')
+    end
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'い', 'gap', 'new', 'う' })
+    load_index(
+      cp932('あ\ngap\nold\nう\n'),
+      { cp932('あ'), 'gap', 'old', cp932('う') },
+      { cp932('い'), 'gap', 'old', cp932('う') }
+    )
+    api.nvim_buf_set_lines(index, 0, 1, false, { 'い' })
+    show_comparison()
+    -- :diffget touches only this line, even with a range of %.
+    api.nvim_buf_set_lines(index, 2, 3, false, { 'new' })
+    assert.equals(cp932('い\ngap\nnew\nう\n'), stage())
+  end)
+
+  it('preserves UTF-8 across an ASCII-only edit beside a CP932 file', function()
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'あ', 'new', 'う' })
+    load_index('あ\nold\nう\n', { 'あ', 'old', 'う' })
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'new' })
+    assert.equals('あ\nnew\nう\n', stage())
+  end)
+
   it('lets a full working copy replace a matching hunk restored from the commit', function()
     local cp932 = vim.iconv('あ', 'utf-8', 'cp932')
     local japanese = vim.iconv('日本', 'utf-8', 'cp932')
@@ -568,7 +649,7 @@ describe('Diffview index writes', function()
     end
   )
 
-  it('keeps two incompatible pending hunks editable until written separately', function()
+  it('keeps the first hunk editable and refuses a partial conversion on the next write', function()
     vim.bo[working].fileencoding = 'cp932'
     api.nvim_buf_set_lines(working, 0, -1, false, { '追加', 'rest' })
     load_index('rest\n', { 'rest' }, { '日本', 'rest' })
@@ -576,12 +657,19 @@ describe('Diffview index writes', function()
     prepare_index()
     local ok, err = pcall(stage, { '日本', '追加', 'rest' })
     assert.is_false(ok)
-    assert.matches('separately', err)
+    assert.matches('cannot combine', err)
     assert.equals('rest\n', git('show', ':' .. path))
     assert.is_true(vim.bo[index].modified)
     show_comparison(base)
     assert.is_false(pcall(stage))
     assert.equals('日本\nrest\n', stage({ '日本', 'rest' }))
+    show_comparison()
+    api.nvim_buf_set_lines(index, 1, 1, false, { '追加' })
+    ok, err = pcall(stage)
+    assert.is_false(ok)
+    assert.matches('partial change', err)
+    assert.equals('日本\nrest\n', git('show', ':' .. path))
+    assert.is_true(vim.bo[index].modified)
   end)
 
   it('forgets an undone hunk from a closed comparison before the next transfer', function()
@@ -719,10 +807,52 @@ describe('Diffview index writes', function()
     assert.equals('日本語\n追加\n', stage({ '日本語', '追加' }))
   end)
 
-  it('restores the encoding when undoing deletion of the last Japanese line', function()
+  it('takes the commit encoding when restoring the last Japanese line', function()
     local sjis = vim.iconv('日本語', 'utf-8', 'cp932')
     load_index('rest\n', { 'rest' }, { sjis, 'rest' })
     assert.equals(sjis .. '\nrest\n', stage({ '日本語', 'rest' }))
+  end)
+
+  it('restores the original CP932 bytes when undo crosses a write', function()
+    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'rest' })
+    load_index(cp932 .. '\nrest\n', { cp932, 'rest' })
+    api.nvim_buf_set_lines(index, 0, 1, false, {})
+    assert.equals('rest\n', stage())
+    navigate('undo')
+    assert.equals(cp932 .. '\nrest\n', stage())
+    navigate('redo')
+    assert.equals('rest\n', stage())
+  end)
+
+  it('restores a previously written UTF-8 change beside a CP932 working file', function()
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'new' })
+    load_index('日本\nold\n', { '日本', 'old' })
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'new' })
+    assert.equals('日本\nnew\n', stage())
+    -- Start a separate undo block, just as two interactive commands would.
+    vim.bo[index].undolevels = vim.bo[index].undolevels
+    api.nvim_buf_set_lines(index, 0, 1, false, {})
+    assert.equals('new\n', stage())
+    navigate('undo')
+    assert.equals('日本\nnew\n', stage())
+  end)
+
+  it('does not reuse the initial encoding after undo history is pruned', function()
+    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { '追加', 'rest' })
+    load_index(cp932 .. '\nrest\n', { cp932, 'rest' })
+    for _, text in ipairs({ '追加', 'one', 'two' }) do
+      vim.bo[index].undolevels = 1
+      api.nvim_buf_set_lines(index, 0, 1, false, { text })
+    end
+    assert.equals('two\nrest\n', stage())
+    navigate('undo')
+    navigate('undo')
+    assert.equals('追加\nrest\n', stage())
   end)
 
   it('restores one of two deleted CP932 hunks without converting it to UTF-8', function()
