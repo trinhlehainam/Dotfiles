@@ -2,7 +2,7 @@
 -- real program. These helpers find that program, so that conform can start it directly.
 local M = {}
 
--- The exact text around the target in both files. A launcher that differs is run as it is.
+-- The exact text around the target in these files. A launcher that differs is run as it is.
 -- https://github.com/mason-org/mason.nvim/blob/main/lua/mason-core/installer/linker.lua
 -- https://github.com/npm/cmd-shim/blob/main/lib/index.js
 local HEAD = table.concat({
@@ -15,12 +15,12 @@ local HEAD = table.concat({
   'SETLOCAL',
   'CALL :find_dp0',
   '',
-  '',
 }, '\n')
 local RUN = 'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & '
-local MASON_LINK = HEAD .. RUN .. '"%dp0%\\'
+local MASON_LINK = HEAD .. '\n' .. RUN .. '"%dp0%\\'
 local NODE_LAUNCHER = table.concat({
-  HEAD .. 'IF EXIST "%dp0%\\node.exe" (',
+  HEAD,
+  'IF EXIST "%dp0%\\node.exe" (',
   '  SET "_prog=%dp0%\\node.exe"',
   ') ELSE (',
   '  SET "_prog=node"',
@@ -29,6 +29,9 @@ local NODE_LAUNCHER = table.concat({
   '',
   RUN .. '"%_prog%"  "%dp0%\\',
 }, '\n')
+
+-- For a native program. cmd.exe adds the .exe itself.
+local NATIVE_LAUNCHER = HEAD .. '"%dp0%\\'
 
 ---@param path string
 ---@return boolean
@@ -48,11 +51,14 @@ local function read_launcher(launcher)
   local text = vim.trim((file:read('*a') or ''):gsub('\r\n', '\n'))
   file:close()
 
-  for _, prefix in ipairs({ MASON_LINK, NODE_LAUNCHER }) do
+  for _, prefix in ipairs({ MASON_LINK, NODE_LAUNCHER, NATIVE_LAUNCHER }) do
     local target = vim.startswith(text, prefix)
-      and text:sub(#prefix + 1):match('^([^"%%\n]+)" %%%*$')
+      and text:sub(#prefix + 1):match('^([^"%%\n]+)" +%%%*$')
     if target then
       local path = vim.fs.normalize(vim.fs.dirname(launcher) .. '/' .. target:gsub('\\', '/'))
+      if prefix == NATIVE_LAUNCHER and not path:lower():match('%.exe$') then
+        path = path .. '.exe'
+      end
       return is_file(path) and path or nil, prefix == NODE_LAUNCHER
     end
   end

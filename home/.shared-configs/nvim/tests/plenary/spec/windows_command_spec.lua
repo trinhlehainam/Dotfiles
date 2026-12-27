@@ -19,6 +19,11 @@ local function npm_launcher(target)
   return (text:gsub('\n', '\r\n'))
 end
 
+local function native_launcher(target)
+  local text = HEAD:gsub('\n$', '') .. '"%dp0%\\' .. target .. '"   %*\n'
+  return (text:gsub('\n', '\r\n'))
+end
+
 describe('programs behind Windows launchers', function()
   local conform = require('conform')
   local runner = require('conform.runner')
@@ -142,11 +147,16 @@ describe('programs behind Windows launchers', function()
 
   it('covers every formatter of a list in a real conform run', function()
     local modules = join(root, 'mason dir', 'packages', 'rustywind', 'node_modules')
-    local wind = write(join(modules, 'rustywind', 'bin', 'rustywind'))
-    write(join(modules, '.bin', 'rustywind.cmd'), npm_launcher('..\\rustywind\\bin\\rustywind'))
+    write(join(modules, 'rustywind', 'bin', 'rustywind'))
+    local wind = write(join(modules, 'rustywind', 'bin', 'rustywind.exe'))
+    write(join(modules, '.bin', 'rustywind.cmd'), native_launcher('..\\rustywind\\bin\\rustywind'))
     link('rustywind', 'rustywind\\node_modules\\.bin\\rustywind.cmd')
     setup('rustywind', 'prettierd')
-    assert.same({ { node, wind }, { node, script } }, format({ 'rustywind', 'prettierd' }))
+    assert.same({ { wind, '--stdin' }, { node, script } }, format({ 'rustywind', 'prettierd' }))
+
+    -- Without the .exe, the target is a program for another system.
+    vim.fn.delete(wind)
+    assert.equals('rustywind.cmd', vim.fs.basename(start('rustywind')[1]))
   end)
 
   it('prefers a node.exe beside the npm launcher', function()
