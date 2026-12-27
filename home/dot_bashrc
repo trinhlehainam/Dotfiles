@@ -192,8 +192,14 @@ fi
 # Homebrew end
 
 # Tools
-# NOTE: bash-completion loads the completions of fnm, uv and uvx on the first TAB from
-# ~/.local/share/bash-completion/completions. Without it, load them here.
+# Only defer a generator if bash-completion can find its wrapper on the first TAB.
+__dotfiles_can_defer_completion() {
+	local dir="${BASH_COMPLETION_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion}"
+	local wrapper="$dir/completions/$1.bash"
+	# Older loaders split the directory on whitespace. Relative paths also
+	# stop working if the first TAB comes after a directory change.
+	[[ $BASH_COMPLETION_VERSINFO && $dir == /* && $dir != *[[:space:]]* && -f $wrapper && -r $wrapper ]]
+}
 
 # enable color support for grep
 export CLICOLOR=1
@@ -258,7 +264,7 @@ FNM_PATH="$HOME/.local/share/fnm"
 if [ -d "$FNM_PATH" ]; then
 	export PATH="$FNM_PATH:$PATH"
 	eval "$(fnm env)"
-	[[ $BASH_COMPLETION_VERSINFO ]] || eval "$(fnm completions --shell bash)"
+	__dotfiles_can_defer_completion fnm || eval "$(fnm completions --shell bash)"
 fi
 
 # pnpm
@@ -302,11 +308,12 @@ if [ -d "$HOME/.local/bin" ]; then
 fi
 
 if command -v uv &>/dev/null; then
-	[[ $BASH_COMPLETION_VERSINFO ]] || eval "$(uv generate-shell-completion bash)"
+	__dotfiles_can_defer_completion uv || eval "$(uv generate-shell-completion bash)"
 fi
 if command -v uvx &>/dev/null; then
-	[[ $BASH_COMPLETION_VERSINFO ]] || eval "$(uvx --generate-shell-completion bash)"
+	__dotfiles_can_defer_completion uvx || eval "$(uvx --generate-shell-completion bash)"
 fi
+unset -f __dotfiles_can_defer_completion
 # Python
 
 if command -v rbenv &>/dev/null; then

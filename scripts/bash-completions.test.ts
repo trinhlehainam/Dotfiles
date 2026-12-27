@@ -50,7 +50,7 @@ function fixture({ tools = ["brew", "uv", "uvx", "fnm"], realFzf = false, bashCo
   if (tools.includes("uv")) command("uv", generated("uv"));
   if (tools.includes("uvx")) command("uvx", generated("uvx"));
   if (tools.includes("fnm")) command("fnm", `[ "$1" = env ] || { ${generated("fnm")}; }`);
-  const env = {
+  const env: Record<string, string> = {
     HOME: home, PREFIX: prefix, LOADS: loads, PATH: `${bin}:/usr/bin:/bin`,
     TERM: "dumb", HISTFILE: "/dev/null", LC_ALL: "C",
   };
@@ -61,7 +61,7 @@ function fixture({ tools = ["brew", "uv", "uvx", "fnm"], realFzf = false, bashCo
     return result.stdout.toString() + result.stderr.toString();
   };
   return {
-    home, prefix, run,
+    home, prefix, run, env,
     /** Adds a completion file and, by default, the Homebrew command it is named after. */
     completion(name: string, body: string, hasCommand = true) {
       if (hasCommand) command(name, ":");
@@ -110,6 +110,39 @@ lazyTest("completions load on the first TAB and stay loaded", () => {
       "uv uv-first ", "uv uv-first ", "uvx uvx-first ", "fnm fnm-first ",
     ]);
     expect(f.loads()).toEqual(["alpha", "multi", "nohup", "uv", "uvx", "fnm"]);
+  } finally { f.close(); }
+});
+
+for (const variable of ["XDG_DATA_HOME", "BASH_COMPLETION_USER_DIR"]) {
+  lazyTest(`tool completions still work when ${variable} redirects the loader`, () => {
+    const f = fixture();
+    try {
+      f.env[variable] = join(f.home, "other");
+      expect(f.tab(["uv uv-", "uvx uvx-", "fnm fnm-"])).toEqual([
+        "uv uv-first ", "uvx uvx-first ", "fnm fnm-first ",
+      ]);
+      expect(f.loads()).toEqual(["fnm", "uv", "uvx"]);
+    } finally { f.close(); }
+  });
+}
+
+lazyTest("a completion directory containing spaces works with older bash-completion", () => {
+  const f = fixture();
+  try {
+    f.env.BASH_COMPLETION_USER_DIR = join(f.home, "other data");
+    cpSync(toolCompletions, join(f.env.BASH_COMPLETION_USER_DIR, "completions"), { recursive: true });
+    expect(f.tab(["uv uv-"])).toEqual(["uv uv-first "]);
+  } finally { f.close(); }
+});
+
+lazyTest("only tools missing their wrapper in the selected directory load at startup", () => {
+  const f = fixture();
+  try {
+    f.env.XDG_DATA_HOME = join(f.home, "other");
+    f.env.BASH_COMPLETION_USER_DIR = join(f.home, ".local/share/bash-completion");
+    rmSync(join(f.env.BASH_COMPLETION_USER_DIR, "completions/uvx.bash"));
+    f.run(["-ic", ":"]);
+    expect(f.loads()).toEqual(["uvx"]);
   } finally { f.close(); }
 });
 
