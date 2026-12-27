@@ -7,7 +7,7 @@ describe('rustywind command', function()
   require('conform.runner') -- Reads the real system name while it loads.
   local root, modules, npm, formatters, system
   local exepath, uname, executable = vim.fn.exepath, vim.uv.os_uname, vim.fn.executable
-  local sha256 = vim.fn.sha256
+  local sha256, realpath = vim.fn.sha256, vim.uv.fs_realpath
 
   local function write(path, text)
     vim.fn.mkdir(vim.fs.dirname(path), 'p')
@@ -43,6 +43,11 @@ describe('rustywind command', function()
     vim.fn.exepath = function()
       return join(npm, 'bin', 'rustywind')
     end
+    -- The lookup only runs on Linux and macOS. Let the spec run on a Windows host too.
+    vim.uv.fs_realpath = function(path)
+      local resolved = realpath(path)
+      return resolved and vim.fs.normalize(resolved)
+    end
     vim.fn.executable = function(path)
       local stat = vim.uv.fs_stat(path)
       return stat and stat.size > 0 and 1 or 0
@@ -55,7 +60,7 @@ describe('rustywind command', function()
 
   after_each(function()
     vim.fn.exepath, vim.uv.os_uname, vim.fn.executable = exepath, uname, executable
-    vim.fn.sha256 = sha256
+    vim.fn.sha256, vim.uv.fs_realpath = sha256, realpath
     conform.formatters = formatters
     vim.fn.delete(root, 'rf')
   end)
