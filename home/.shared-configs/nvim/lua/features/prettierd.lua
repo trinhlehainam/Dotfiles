@@ -15,39 +15,52 @@ local function formats_on_save(bufnr)
 end
 
 ---prettierd keeps one background process per directory. Starting it takes longer than a save may
----block, so the first save would stay unformatted. Format the buffer once while the user types and
----ignore the result. This also loads Prettier, its configuration and the parser.
+---block, so the first save would stay unformatted. Start it while the user types and let it format
+---the text once, which loads Prettier and the parser.
+---
+---A project's configuration, plugins and own Prettier are code. They must not run before the user
+---saves, so this names a file outside the project and turns the configuration off.
 ---@param bufnr integer
 local function warm_up(bufnr)
-  local name = vim.api.nvim_buf_get_name(bufnr)
+  local extension = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ':e')
   local formatters = require('configs.lsp').formatters[vim.bo[bufnr].filetype] or {}
   if
     vim.b[bufnr].prettierd_checked
     or vim.bo[bufnr].buftype ~= ''
-    or name == ''
+    or extension == ''
     or not vim.tbl_contains(formatters, 'prettierd')
     or not formats_on_save(bufnr)
   then
     return
   end
 
-  local info = require('conform').get_formatter_info('prettierd', bufnr)
-  if not info.available then
+  local command = vim.fn.exepath('prettierd')
+  if command == '' then
     return -- Mason may still be installing it.
   end
   vim.b[bufnr].prettierd_checked = true
+  local info = require('conform').get_formatter_info('prettierd', bufnr)
   local cwd = info.cwd or vim.fn.getcwd()
-  if started[cwd] then
-    return
+  if info.command ~= 'prettierd' or started[cwd] then
+    return -- Conform found a prettierd in the project, or this directory has one running.
   end
-  started[cwd] = true
-  vim.system({ vim.fn.exepath(info.command), name }, {
+
+  started[cwd] = pcall(vim.system, {
+    command,
+    '--no-config',
+    '--ignore-path',
+    vim.env.VIMRUNTIME .. '/no-prettierignore',
+    vim.env.VIMRUNTIME .. '/warm-up.' .. extension,
+  }, {
     cwd = cwd,
     stdin = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false),
-  })
+  }) or nil
 end
 
 function M.setup()
+  if vim.fn.has('win32') == 1 then
+    return -- Mason installs a .cmd file, which vim.system cannot start.
+  end
   vim.api.nvim_create_autocmd('InsertEnter', {
     group = vim.api.nvim_create_augroup('dotfiles-prettierd', { clear = true }),
     desc = 'Start prettierd before the first save',
