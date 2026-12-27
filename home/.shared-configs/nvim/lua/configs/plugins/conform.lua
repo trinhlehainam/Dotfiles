@@ -1,6 +1,13 @@
 local common = require('utils.common')
 local project = require('configs.project')
 local formatters_by_ft = vim.deepcopy(require('configs.lsp').formatters)
+if common.IS_WINDOWS then
+  local names = {}
+  for _, formatters in pairs(formatters_by_ft) do
+    names = common.merge_unique_strings(names, formatters)
+  end
+  require('utils.windows_command').setup_formatters(names)
+end
 
 local base_star_formatters = vim.deepcopy(formatters_by_ft['*'] or {})
 formatters_by_ft['*'] = function(bufnr)
