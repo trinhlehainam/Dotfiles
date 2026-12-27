@@ -16,6 +16,7 @@ function M.setup(opts)
     return
   end
 
+  require('configs.spawn').setup()
   require('configs.lazy').setup(opts.lazy)
   require('configs.project').setup()
 

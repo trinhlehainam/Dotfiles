@@ -1,17 +1,20 @@
 describe('Neovim bootstrap', function()
   local original_lazy
   local original_project
+  local original_spawn
   local original_minimal
 
   before_each(function()
     original_lazy = package.loaded['configs.lazy']
     original_project = package.loaded['configs.project']
+    original_spawn = package.loaded['configs.spawn']
     original_minimal = vim.g.dotfiles_minimal
   end)
 
   after_each(function()
     package.loaded['configs.lazy'] = original_lazy
     package.loaded['configs.project'] = original_project
+    package.loaded['configs.spawn'] = original_spawn
     vim.g.dotfiles_minimal = original_minimal
   end)
 
@@ -53,8 +56,15 @@ describe('Neovim bootstrap', function()
     vim.g.dotfiles_minimal = nil
     local lazy_opts
     local project_loaded = false
+    local spawn_ready = false
+    package.loaded['configs.spawn'] = {
+      setup = function()
+        spawn_ready = true
+      end,
+    }
     package.loaded['configs.lazy'] = {
       setup = function(opts)
+        assert.is_true(spawn_ready, 'Plugins may keep a reference to vim.uv.spawn')
         lazy_opts = opts
       end,
     }
