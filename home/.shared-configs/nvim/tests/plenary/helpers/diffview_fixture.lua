@@ -86,6 +86,24 @@ function M.new()
     return diff.git('show', ':' .. diff.path)
   end
 
+  -- Copy a CP932 commit hunk, then show the UTF-8 working file.
+  function diff.copy_commit_hunk(levels)
+    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    vim.bo[diff.working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '追加', 'rest' })
+    diff.load_index('rest\n', { 'rest' }, { cp932, 'rest' })
+    vim.bo[diff.index].undolevels = levels
+    api.nvim_buf_set_lines(diff.index, 0, 0, false, api.nvim_buf_get_lines(diff.base, 0, 1, false))
+    diff.show_comparison()
+    return cp932
+  end
+
+  function diff.navigate(command)
+    api.nvim_buf_call(diff.index, function()
+      vim.cmd('silent ' .. command)
+    end)
+  end
+
   return diff
 end
 
