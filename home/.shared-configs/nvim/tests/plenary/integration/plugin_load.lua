@@ -66,8 +66,7 @@ function _G.nvim_test_check()
   pending = vim.tbl_filter(function(plugin) return not plugin._.loaded end, plugins)
 
   local lock = vim.json.decode(table.concat(vim.fn.readfile(lockfile), '\n'))
-  -- Serial Git launches alone can exceed the 30 s timeout on Windows.
-  -- Limit concurrency and keep the output in plugin order.
+  -- Overlap Git process startup on Windows and keep output in plugin order.
   local batch_size = 4
   for first = 1, #plugins, batch_size do
     local last = math.min(first + batch_size - 1, #plugins)

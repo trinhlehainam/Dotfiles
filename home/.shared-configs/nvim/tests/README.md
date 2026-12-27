@@ -33,7 +33,7 @@ NVIM_TEST_DATA_DIR=/scratch/data/nvim \
   NVIM_TEST_LOCKFILE=/scratch/config/nvim/lazy-lock.json make test-plugin-load
 ```
 
-The check copies the data and lock to a temporary directory. It redirects absolute links into the copy and rejects broken links or links outside the supplied data directory. It starts the full config in a fixture vault and checks each plugin revision against the lock. It runs up to four Git checks at once to keep Windows process startup within the 30-second timeout. It then loads the remaining enabled plugins and reports coverage, skipped conditions and warnings.
+The check copies the data and lock to a temporary directory. It redirects absolute links into the copy and rejects broken links or links outside the supplied data directory. It starts the full config in a fixture vault and checks each plugin revision against the lock, running up to four Git processes at once. It then loads the remaining enabled plugins and reports coverage, skipped conditions and warnings. The child gets 60 seconds on native Windows to allow for Git process startup and 30 seconds elsewhere.
 
 Source and setup errors and error-level notifications fail the check. It collects callbacks for one second after loading, then reports results before shutdown. Shutdown, later callbacks, interactive UI, normal lazy-load triggers, VS Code and filetype- or project-specific actions need separate checks. Run `make test-ci` separately for the pinned suite.
 
