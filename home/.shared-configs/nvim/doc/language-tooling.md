@@ -21,7 +21,7 @@ Biome requires a `biome.json` or `biome.jsonc` file, or an `@biomejs/biome` depe
 
 By default, nvim-lint skips `php`, `sh` and `bash` buffers on save. When linting on save is enabled for the session, set `lint_on_save` under `defaults` or a filetype in `.nvim/tooling.json` to override the language default. [Project settings](project-settings.md)
 
-Tailwind's `suggestCanonicalClasses` hints are off because checking them delays the first completions in Tailwind v4 projects. To see which classes have a shorter form, set `"tailwindCSS.lint.suggestCanonicalClasses": "warning"` in the project's `.vscode/settings.json` and restart Neovim.
+Tailwind's `suggestCanonicalClasses` hints are off because checking them delays the first completions in Tailwind v4 projects. To see which classes have a shorter form, set `"tailwindCSS.lint.suggestCanonicalClasses": "warning"` in `.vscode/settings.json` next to the `tailwind.config.*` or `package.json` that enables Tailwind, then run `:lsp restart`. In a monorepo that is the package's folder, not the repository root.
 
 In a PHP buffer with Intelephense attached, run `:IntelephenseIndexWorkspace` to reindex that workspace. It requests a graceful stop, then starts a replacement that can initialize while the old client is shutting down. Use `:IntelephenseIndexWorkspace!` to also request a cache clear.
 
