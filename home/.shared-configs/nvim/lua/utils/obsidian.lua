@@ -84,12 +84,24 @@ function M.complete_after_pause(source, context, callback)
   end
 
   local timer = assert(vim.uv.new_timer())
-  local cancel_search
+  local cancel_search, on_close
   local function stop()
     if not timer:is_closing() then
       timer:close()
+      vim.api.nvim_del_autocmd(on_close)
     end
   end
+
+  -- Blink can drop its queue without cancelling the provider. A menu with
+  -- no matches also closes, but its completion context is still active.
+  on_close = vim.api.nvim_create_autocmd('User', {
+    pattern = 'BlinkCmpMenuClose',
+    callback = function()
+      if not require('blink.cmp').is_active() then
+        stop()
+      end
+    end,
+  })
 
   local text, changed_at = requested, vim.uv.now()
   timer:start(

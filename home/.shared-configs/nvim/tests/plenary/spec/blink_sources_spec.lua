@@ -177,4 +177,80 @@ describe('Blink project completion', function()
     queue:destroy()
     assert.same({ 'plain', '[[bud' }, searches)
   end)
+
+  describe('dismissing a visible Obsidian completion', function()
+    local channel
+
+    local function child(code)
+      return vim.rpcrequest(channel, 'nvim_exec_lua', code, {})
+    end
+
+    after_each(function()
+      vim.fn.jobstop(channel)
+    end)
+
+    it('cancels the pending search without leaving insert mode', function()
+      channel = vim.fn.jobstart(
+        { vim.v.progpath, '--embed', '--headless', '-u', 'NONE', '-i', 'NONE', '-n' },
+        { rpc = true }
+      )
+      vim.rpcrequest(channel, 'nvim_ui_attach', 80, 24, {})
+      vim.rpcrequest(channel, 'nvim_set_option_value', 'runtimepath', vim.o.runtimepath, {})
+      child([[
+        local cmp = require('blink.cmp')
+        _G.searches = {}
+        package.loaded['blink.cmp.sources.lsp'] = {
+          new = function()
+            return {
+              get_completions = function(_, context, callback)
+                table.insert(_G.searches, context.line)
+                callback({
+                  is_incomplete_forward = true,
+                  is_incomplete_backward = true,
+                  items = { { label = 'Budget' } },
+                })
+              end,
+            }
+          end,
+        }
+        cmp.setup({
+          fuzzy = { implementation = 'lua' },
+          sources = {
+            default = { 'lsp' },
+            providers = { lsp = { override = {
+              get_completions = function(source, context, callback)
+                local cancel = require('utils.obsidian').complete_after_pause(source, context, callback)
+                if context.line == '[[bud' then
+                  vim.schedule(function() _G.dismissed = cmp.cancel() end)
+                end
+                return cancel
+              end,
+            } } },
+          },
+        })
+        vim.b.obsidian_buffer = true
+        vim.api.nvim_set_current_line('[[b')
+      ]])
+      vim.rpcrequest(channel, 'nvim_input', 'A')
+      assert.is_true(vim.wait(2000, function()
+        return child("return vim.fn.mode() == 'i'")
+      end, 20))
+      vim.rpcrequest(channel, 'nvim_input', 'u')
+      assert.is_true(vim.wait(4000, function()
+        return child("return require('blink.cmp').is_visible()")
+      end, 20))
+      vim.rpcrequest(channel, 'nvim_input', 'd')
+      assert.is_true(vim.wait(2000, function()
+        return child("return _G.dismissed and not require('blink.cmp').is_visible()")
+      end, 20))
+      vim.wait(500)
+      assert.equals('i', child('return vim.fn.mode()'))
+      assert.equals('[[bud', child('return vim.api.nvim_get_current_line()'))
+      assert.same({ '[[bu' }, child('return _G.searches'))
+      vim.rpcrequest(channel, 'nvim_input', 'g')
+      assert.is_true(vim.wait(4000, function()
+        return child("return _G.searches[2] == '[[budg'")
+      end, 20))
+    end)
+  end)
 end)
