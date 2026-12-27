@@ -93,6 +93,7 @@ if (Test-Command pnpm)
 
 if (Test-Command eza)
 {
+	# PowerShell drops a bare -- here; list a folder named -a with: ll '--' -a, or ll .\-a
 	function Invoke-Eza
 	{
 		eza --icons=auto @args
