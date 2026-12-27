@@ -3,6 +3,9 @@ return { -- Formatter
   'stevearc/conform.nvim',
   event = { 'BufWritePre' },
   config = function()
+    -- Lazy replays the first write for Conform before the project group's
+    -- BufWritePre handler can clear the root cached when the file was opened.
+    require('configs.project.json').forget_roots()
     require('configs.plugins.conform')
   end,
 }
