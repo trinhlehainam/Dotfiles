@@ -25,8 +25,8 @@ if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (
 		$options = @{
 			PSReadlineChordProvider = 'Ctrl+t'
 			PSReadlineChordReverseHistory = 'Ctrl+r'
-			GitKeyBindings = $true
 		}
+		if ($psFzfKeys.ContainsKey('Ctrl+g,Ctrl+b')) { $options.GitKeyBindings = $true }
 		if ($psFzfKeys.ContainsKey('Alt+c')) { $options.PSReadlineChordSetLocation = 'Alt+c' }
 		if ($psFzfKeys.ContainsKey('Alt+a')) { $options.PSReadlineChordReverseHistoryArgs = 'Alt+a' }
 
@@ -78,12 +78,18 @@ if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (
 		'Ctrl+r' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerHistory } }
 		'Alt+c' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerSetLocation } }
 		'Alt+a' = { Invoke-PsFzfKey { Invoke-FzfPsReadlineHandlerHistoryArgs } }
-		'Ctrl+g,Ctrl+b' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitBranches) } }
-		'Ctrl+g,Ctrl+f' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitFiles) } }
-		'Ctrl+g,Ctrl+h' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitHashes) } }
-		'Ctrl+g,Ctrl+p' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitPullRequests) } }
-		'Ctrl+g,Ctrl+s' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitStashes) } }
-		'Ctrl+g,Ctrl+t' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitTags) } }
+	}
+	# PSFzf needs git.exe for these and leaves them unbound without it.
+	if (Get-Command git.exe -ErrorAction SilentlyContinue)
+	{
+		$psFzfKeys += @{
+			'Ctrl+g,Ctrl+b' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitBranches) } }
+			'Ctrl+g,Ctrl+f' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitFiles) } }
+			'Ctrl+g,Ctrl+h' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitHashes) } }
+			'Ctrl+g,Ctrl+p' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitPullRequests) } }
+			'Ctrl+g,Ctrl+s' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitStashes) } }
+			'Ctrl+g,Ctrl+t' = { Invoke-PsFzfKey { Update-CmdLine $(Invoke-PsFzfGitTags) } }
+		}
 	}
 	if (Get-Command Set-PSReadLineKeyHandler -ErrorAction SilentlyContinue)
 	{

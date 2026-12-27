@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -20,6 +20,9 @@ function Invoke-FzfPsReadlineHandlerProvider { 'private handler ran' }
 Export-ModuleMember -Function Set-PsFzfOption
 `,
     );
+    mkdirSync(join(temp, "bin"));
+    writeFileSync(join(temp, "bin", "git.exe"), "");
+    chmodSync(join(temp, "bin", "git.exe"), 0o755);
     const check = join(temp, "check.ps1");
     writeFileSync(
       check,
@@ -34,6 +37,7 @@ $block = $ast.Find({
 }, $true).Extent.Text
 Import-Module PSReadLine
 $env:PSModulePath = $PSScriptRoot
+$env:PATH = Join-Path $PSScriptRoot 'bin'
 # Defaults differ by platform and version, so start with both Alt keys free.
 Remove-PSReadLineKeyHandler -Chord 'Alt+a', 'Alt+c'
 . ([scriptblock]::Create($block))
@@ -50,11 +54,20 @@ $null = & $psFzfKeys['Ctrl+t']
 $altA = (Get-PSReadLineKeyHandler -Bound | Where-Object Key -eq 'Alt+a').Function
 $boundOptions = @($options.Keys)
 Remove-Module PSFzf
+# Without Git, its keys must stay unbound and PSFzf must not try to set them up.
+$env:PATH = ''
+Get-PSReadLineKeyHandler -Bound | Where-Object Description -eq 'Load PSFzf' | ForEach-Object { Remove-PSReadLineKeyHandler -Chord $_.Key }
+. ([scriptblock]::Create($block))
+$noGitKeys = @(Get-PSReadLineKeyHandler -Bound | Where-Object Description -eq 'Load PSFzf' | ForEach-Object Key)
+$null = & $psFzfKeys['Ctrl+t']
+$noGitOptions = @($options.Keys)
+Remove-Module PSFzf
 $env:PSModulePath = Join-Path $PSScriptRoot 'missing'
 $missing = . ([scriptblock]::Create($block)) 6>&1 | Out-String
 @{
     loadedAtStartup = $loadedAtStartup; keys = $keys; output = $output; loadedAfterKey = $loadedAfterKey
-    freeOptions = $freeOptions; boundOptions = $boundOptions; altA = $altA; missing = $missing.Trim()
+    freeOptions = $freeOptions; boundOptions = $boundOptions; altA = $altA
+    noGitKeys = $noGitKeys; noGitOptions = $noGitOptions; missing = $missing.Trim()
 } | ConvertTo-Json -Compress
 `,
     );
@@ -76,6 +89,8 @@ $missing = . ([scriptblock]::Create($block)) 6>&1 | Out-String
     expect(state.boundOptions.sort()).toEqual([
       "GitKeyBindings", "PSReadlineChordProvider", "PSReadlineChordReverseHistory", "PSReadlineChordSetLocation",
     ]);
+    expect(state.noGitKeys.sort()).toEqual(["Alt+c", "Ctrl+r", "Ctrl+t"]);
+    expect(state.noGitOptions).not.toContain("GitKeyBindings");
     expect(state.missing).toBe("PSFzf module does not exist");
   } finally {
     rmSync(temp, { recursive: true, force: true });
