@@ -72,8 +72,8 @@ describe('Lua workspace libraries', function()
   end
 
   ---Whether lua_ls is told to load `path` when it asks for its settings.
-  local function has_library(client, path)
-    local root = client.root_dir
+  local function has_library(client, path, root)
+    root = root or client.root_dir
     local settings = client.handlers['workspace/configuration'](
       nil,
       { items = { { scopeUri = vim.uri_from_fname(root), section = 'Lua' } } },
@@ -119,6 +119,24 @@ describe('Lua workspace libraries', function()
     assert.is_false(has_library(client, annotations))
   end)
 
+  it('scans an added workspace even when the same client serves both roots', function()
+    local client, first = open(h.mktemp_root(base, 'plain'), { 'return {}' })
+    local root = h.mktemp_root(base, 'added')
+    h.write_file(h.join(root, 'lua', 'options.lua'), 'vim.o.number = true\n')
+    vim.api.nvim_buf_call(first, function()
+      vim.lsp.buf.add_workspace_folder(root)
+    end)
+    local second = vim.api.nvim_create_buf(false, true)
+    buffers[#buffers + 1] = second
+    vim.api.nvim_buf_set_name(second, h.join(root, 'main.lua'))
+    vim.api.nvim_buf_set_lines(second, 0, -1, false, { 'return {}' })
+    assert(vim.lsp.buf_attach_client(second, client.id))
+    assert.is_true(vim.wait(2000, function()
+      return has_library(client, runtime, root)
+    end))
+    assert.is_false(has_library(client, runtime))
+  end)
+
   it('loads the runtime when only an unopened file uses it', function()
     for name, content in pairs({
       ['init.lua'] = 'vim.o.number = true\n',
@@ -157,16 +175,8 @@ describe('Lua workspace libraries', function()
     assert.is_true(loads(open(root, { 'return {}' }), runtime))
   end)
 
-  it('does not count other words or vendored files as use of the runtime', function()
-    local root = h.mktemp_root(base, 'unrelated')
-    h.write_file(h.join(root, 'editor.lua'), 'return "nvim.exe"\n')
-    h.write_file(h.join(root, 'notes.md'), 'vim.o.number\n')
-    h.write_file(h.join(root, 'node_modules', 'pkg', 'init.lua'), 'vim.o.number = true\n')
-    -- Following these links without end would use up the search's one second.
-    link_directory(root, h.join(root, 'loop'))
-    link_directory(root, h.join(root, 'second'))
+  local function scan(root)
     local found
-    local started = vim.uv.hrtime()
     local new_work = vim.uv.new_work
     vim.uv.new_work = function(work, done)
       return new_work(work, function(result)
@@ -180,6 +190,38 @@ describe('Lua workspace libraries', function()
     assert.is_true(vim.wait(2000, function()
       return found ~= nil
     end))
+    return found, client
+  end
+
+  it('does not read a Lua symlink to a named pipe', function()
+    if vim.fn.has('win32') == 1 or vim.fn.executable('mkfifo') == 0 then
+      return pending('Requires POSIX named pipes')
+    end
+    local root, pipe = h.mktemp_root(base, 'special'), h.join(base, 'pipe')
+    vim.fn.system({ 'mkfifo', pipe })
+    assert.equals(0, vim.v.shell_error)
+    assert(vim.uv.fs_symlink(pipe, h.join(root, 'events.lua')))
+    -- Feed a detectable value if a regression opens the pipe, so the worker cannot hang.
+    local writer = vim.system({ 'sh', '-c', 'echo "vim.o.number = true" > "$1"', 'sh', pipe })
+    local ok, found = pcall(scan, root)
+    if not writer:is_closing() then
+      writer:kill(9)
+    end
+    writer:wait()
+    assert.is_true(ok, found)
+    assert.is_false(found)
+  end)
+
+  it('does not count other words or vendored files as use of the runtime', function()
+    local root = h.mktemp_root(base, 'unrelated')
+    h.write_file(h.join(root, 'editor.lua'), 'return "nvim.exe"\n')
+    h.write_file(h.join(root, 'notes.md'), 'vim.o.number\n')
+    h.write_file(h.join(root, 'node_modules', 'pkg', 'init.lua'), 'vim.o.number = true\n')
+    -- Following these links without end would use up the search's one second.
+    link_directory(root, h.join(root, 'loop'))
+    link_directory(root, h.join(root, 'second'))
+    local started = vim.uv.hrtime()
+    local found, client = scan(root)
     assert.is_false(found)
     assert.is_true(vim.uv.hrtime() - started < 9e8, 'The search did not end by itself')
     assert.is_false(has_library(client, runtime))

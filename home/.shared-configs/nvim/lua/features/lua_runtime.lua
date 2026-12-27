@@ -19,18 +19,20 @@ local function mentions(root, word)
     while entries do
       for _, entry in ipairs(entries) do
         local name, found = path .. '/' .. entry.name, false
-        local link = entry.type == 'link'
-        if (entry.type == 'file' or link) and name:sub(-4) == '.lua' then
+        local kind = entry.type
+        local link = kind == 'link'
+        if link then
+          -- Opening a pipe can block past the deadline and hold up Neovim's exit.
+          local target = uv.fs_stat(name)
+          kind = target and target.type
+        end
+        if kind == 'file' and name:sub(-4) == '.lua' then
           local file = io.open(name, 'rb')
           if file then
             found = (file:read(262144) or ''):find(word) ~= nil
             file:close()
           end
-        elseif
-          (entry.type == 'directory' or link)
-          and entry.name ~= '.git'
-          and entry.name ~= 'node_modules'
-        then
+        elseif kind == 'directory' and entry.name ~= '.git' and entry.name ~= 'node_modules' then
           -- Search each link target once, so that loops end.
           local target = link and uv.fs_realpath(name)
           if not link or target and not linked[target] then
@@ -56,6 +58,9 @@ function M.setup()
   ---Menu requests left per client. They are limited because a slow, empty answer is
   ---server work too, and would lead to the next request.
   local retries = {} ---@type table<integer, integer>
+  -- Lazydev shares one workspace object per client and root. A second root
+  -- needs its own scan, without resetting the client's completion budget.
+  local scanned = setmetatable({}, { __mode = 'k' })
   local group = vim.api.nvim_create_augroup('dotfiles-lua-runtime', { clear = true })
 
   -- lazydev has no public way to add a library to one workspace. If its internals
@@ -73,8 +78,9 @@ function M.setup()
     callback = function(event)
       try(function()
         for _, workspace in ipairs(require('lazydev.workspace').for_buf(event.buf)) do
-          if not retries[workspace.client_id] and vim.uv.fs_stat(workspace.root) then
-            retries[workspace.client_id] = 5
+          if not scanned[workspace] and vim.uv.fs_stat(workspace.root) then
+            scanned[workspace] = true
+            retries[workspace.client_id] = retries[workspace.client_id] or 5
             local work = vim.uv.new_work(mentions, function(found)
               if found then
                 vim.schedule(function()
