@@ -8,6 +8,8 @@ Mason moves the package into place, creates its links under `bin`, `opt` and `sh
 
 Biome requires a `biome.json` or `biome.jsonc` file, or an `@biomejs/biome` dependency. Tailwind requires a `tailwind.config.{js,cjs,mjs,ts,cts,mts}` file or a `tailwindcss` dependency. Reopen affected files after adding either tool to a project. On native Windows, Ansible uses syntax validation when `ansible` is installed and skips `ansible-lint`.
 
+JavaScript, TypeScript, JSX, TSX and Vue files are formatted with prettierd. It keeps one background process per project folder, which also stays after Neovim closes. Neovim starts it when you first enter insert mode there, unless formatting on save is off. Stop all of them with `prettierd stop`.
+
 | Task | Command |
 | --- | --- |
 | Diagnose an installation | `:MasonLog` or `:checkhealth mason` |
