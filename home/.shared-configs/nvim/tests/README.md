@@ -15,7 +15,9 @@ Set a plugin's path when it lives outside the usual lazy.nvim directory, for exa
 make test SPEC=tests/plenary/spec/project_detection_spec.lua NVIM=/path/to/nvim
 ```
 
-For staging changes, run `make test-nvim SPEC=tests/plenary/spec/diffview_write_spec.lua`. It writes through Diffview-plus in disposable Git repositories and compares raw index bytes, including with `core.autocrlf=input` and `true`. The companion `git_diffview_codelens_spec.lua` covers display, undo and buffer selection. It uses a directory junction on Windows and a directory symlink on macOS and Linux.
+For staging changes, run `make test-nvim SPEC=tests/plenary/spec/diffview_write_spec.lua`. It writes through Diffview-plus in disposable Git repositories and compares raw index bytes for BOM restoration, ambiguous CP932 text and line endings under `core.autocrlf=input` and `true`. On native Windows, the full runner allows this spec three minutes for Git process startup. The companion `git_diffview_codelens_spec.lua` covers display, merge conflicts, undo and buffer selection. It uses a directory junction on Windows and a directory symlink on macOS and Linux.
+
+After updating Snacks, run `make test-nvim SPEC=tests/plenary/spec/snacks_notifier_spec.lua`. It compares each notification window's height with Neovim's rendered rows, including wide characters and blank lines. Set `SNACKS_DIR` for a nonstandard checkout.
 
 The Cargo activation spec opens new and existing manifests with lazy.nvim and crates.nvim. The Go launch spec runs through nvim-dap to a test adapter. For a live check, open a Go project, set a breakpoint and start a Delve configuration with `"mode": "auto"`. In a trusted Vue project with a distinct local TypeScript version, verify diagnostics at startup and again after selecting the workspace SDK with `:TypeScriptVersion`.
 

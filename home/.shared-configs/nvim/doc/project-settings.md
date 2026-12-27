@@ -1,6 +1,6 @@
 # Project settings
 
-Copy the examples you need into your project. Review unfamiliar repositories before opening them. Project settings can run programs, including formatter, linter and debug commands and the executable named by `rust-analyzer.server.path`.
+Copy the examples you need into your project. Review unfamiliar repositories before opening them. Project settings can run programs, including formatter, linter and debug commands.
 
 | Project file | Purpose | Example |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ To use a trusted project's TypeScript installation, run `:TypeScriptVersion` in 
 
 Cargo determines the workspace root. For settings, the first Rust file that starts the client determines where the search begins. Neovim looks up from its directory for the nearest `.vscode` and stops at `.git` or `.jj`. A member's `.vscode/settings.json` takes precedence over the workspace file. Other members sharing the client use the same settings.
 
-Run `:RustAnalyzer reloadSettings` after changing features or checker settings. If you change `rust-analyzer.server.path`, run `:RustAnalyzer stop` and then `:RustAnalyzer start` in the intended member. Reloading settings cannot replace a running executable.
+Run `:RustAnalyzer reloadSettings` after changing features or checker settings. Neovim ignores `rust-analyzer.server.path` in both workspace and member settings. To choose a different analyzer, set `server.cmd` in your personal rustaceanvim configuration and restart Neovim. Review the project before opening it. [rust-analyzer can run build scripts and procedural macros](https://rust-analyzer.github.io/book/security.html).
 
 ## Debugging
 
@@ -38,7 +38,9 @@ For Xdebug, match the port to your server and map its source directory to your l
 
 ## Staging with Diffview
 
-In a Git diff, writing the index pane stages the edited lines. Neovim preserves the staged file's LF or CRLF endings, final newline and UTF-8 byte order mark. When Git manages `working-tree-encoding`, the index stays UTF-8. A change between UTF-8 and CP932 requires the complete working text so a single hunk cannot convert unrelated lines.
+In a Git diff, writing the index pane stages the edited lines. Neovim preserves the staged file's LF or CRLF endings, final newline and UTF-8 byte order mark (BOM). Restoring the first hunk from a commit copies only the text, so the index keeps its own BOM. When a merge conflict includes the first line, accepting a side also takes the BOM inside its conflict markers.
+
+When Git manages `working-tree-encoding`, the index stays UTF-8. Otherwise, a CP932 working file can help identify staged bytes that are also valid UTF-8. Diffview uses CP932 when only that reading matches an unchanged non-ASCII line in the working buffer. If the staged file contains only ASCII, restoring deleted Japanese lines from a CP932 commit also restores their encoding. A change between UTF-8 and CP932 requires the complete working text so a single hunk cannot convert unrelated lines.
 
 For mixed line endings, an unsafe conversion or an intentional change to the BOM or final newline, review the working file and stage the whole file from the file panel. Use the panel too when Diffview shows a read-only placeholder for an empty file.
 
