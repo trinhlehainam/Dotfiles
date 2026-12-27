@@ -26,8 +26,7 @@ end
 
 describe('programs behind Windows launchers', function()
   local conform = require('conform')
-  local runner = require('conform.runner')
-  local root, bin, bufnr, exepath, formatters
+  local root, bin, bufnr, exepath, formatters, conform_format
 
   local function write(path, text)
     vim.fn.mkdir(vim.fs.dirname(path), 'p')
@@ -42,42 +41,34 @@ describe('programs behind Windows launchers', function()
     return write(join(bin, name .. '.cmd'), mason_link('..\\packages\\' .. target))
   end
 
-  ---@return string[] argv
-  local function start(name, range)
-    vim.api.nvim_exec_autocmds('User', {
-      pattern = 'ConformFormatPre',
-      data = { formatter = { name = name } },
-    })
-    local config = assert(conform.get_formatter_config(name, bufnr))
-    return vim.tbl_map(function(value)
-      return vim.fs.normalize(value)
-    end, runner.build_cmd(name, runner.build_context(bufnr, config, range), config))
-  end
-
   ---Run conform itself with a stubbed process.
-  ---@return string[][] started First two arguments of each process.
-  local function format(names, result)
-    result = result or { code = 0, stdout = 'text\n', stderr = '' }
+  ---@return string[][] started Arguments of each process.
+  local function format(names, range)
     local started, system, executable = {}, vim.system, vim.fn.executable
     vim.fn.executable = function()
       return 1
     end
     vim.system = function(command, _, on_exit)
-      started[#started + 1] = vim.tbl_map(vim.fs.normalize, vim.list_slice(command, 1, 2))
+      started[#started + 1] = vim.tbl_map(vim.fs.normalize, command)
       vim.schedule(function()
-        on_exit(result)
+        on_exit({ code = 0, stdout = 'text\n', stderr = '' })
       end)
       return {} -- Without a pid, conform has nothing to stop before the next run.
     end
     local ok, err = pcall(conform.format, {
       bufnr = bufnr,
       formatters = names,
+      range = range,
       timeout_ms = 5000,
       quiet = true,
     })
     vim.system, vim.fn.executable = system, executable
     assert(ok, err)
     return started
+  end
+
+  local function start(name, range)
+    return format({ name }, range)[1]
   end
 
   local function setup(...)
@@ -91,6 +82,7 @@ describe('programs behind Windows launchers', function()
     root = vim.fs.normalize(assert(vim.uv.fs_realpath(root)))
     bin = join(root, 'mason dir', 'bin')
     formatters, conform.formatters = conform.formatters, {}
+    conform_format = conform.format
     file = join(root, 'project', 'a.ts')
     bufnr = vim.api.nvim_create_buf(true, false)
     vim.api.nvim_buf_set_name(bufnr, file)
@@ -119,7 +111,7 @@ describe('programs behind Windows launchers', function()
 
   after_each(function()
     vim.fn.exepath, conform.formatters = exepath, formatters
-    pcall(vim.api.nvim_del_augroup_by_name, 'dotfiles-windows-command')
+    conform.format = conform_format
     vim.api.nvim_buf_delete(bufnr, { force = true })
     vim.fn.delete(root, 'rf')
   end)
@@ -152,7 +144,10 @@ describe('programs behind Windows launchers', function()
     write(join(modules, '.bin', 'rustywind.cmd'), native_launcher('..\\rustywind\\bin\\rustywind'))
     link('rustywind', 'rustywind\\node_modules\\.bin\\rustywind.cmd')
     setup('rustywind', 'prettierd')
-    assert.same({ { wind, '--stdin' }, { node, script } }, format({ 'rustywind', 'prettierd' }))
+    assert.same(
+      { { wind, '--stdin' }, { node, script, file } },
+      format({ 'rustywind', 'prettierd' })
+    )
 
     -- Without the .exe, the target is a program for another system.
     vim.fn.delete(wind)
@@ -176,23 +171,25 @@ describe('programs behind Windows launchers', function()
     assert.equals(launcher, info())
   end)
 
-  it('runs the launcher once after a stopped start', function()
+  it('keeps buffer options that differ from the modeline', function()
     setup('prettierd')
-    local stopped = { code = 1, stdout = '', stderr = '' }
-    local direct, through_launcher = { { node, script } }, { { launcher, file } }
-    assert.same(direct, format({ 'prettierd' }, stopped))
-    assert.same(through_launcher, format({ 'prettierd' }, stopped))
-    assert.same(direct, format({ 'prettierd' }, stopped))
-    assert.same(through_launcher, format({ 'prettierd' }))
-    assert.same(direct, format({ 'prettierd' }))
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'text', '// vim: set textwidth=80:' })
+    vim.api.nvim_set_current_buf(bufnr)
+    vim.bo[bufnr].modeline = true
+    vim.bo[bufnr].textwidth = 100
+    format({ 'prettierd' })
+    assert.equals(100, vim.bo[bufnr].textwidth)
   end)
 
-  it('stays direct after a syntax error in the file', function()
-    setup('prettierd')
-    local failed = { code = 1, stdout = '', stderr = 'SyntaxError: unexpected token' }
-    for _ = 1, 2 do
-      assert.same({ { node, script } }, format({ 'prettierd' }, failed))
+  it('leaves the command to other callers after an error in conform', function()
+    conform.format = function()
+      error('broken')
     end
+    setup('prettierd')
+    assert.has_error(function()
+      conform.format({ bufnr = bufnr })
+    end, 'broken')
+    assert.equals(launcher, vim.fn.exepath(conform.get_formatter_info('prettierd', bufnr).command))
   end)
 
   it('keeps the launcher when a project changes the arguments', function()

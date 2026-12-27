@@ -99,40 +99,36 @@ local function evaluate(value, config, ctx)
   return value
 end
 
+local formatting = false
+local format_with_state ---@type function?
+
+---Note while conform formats a buffer. Its ConformFormatPre event would tell the same, but any
+---handler for it makes Neovim apply the buffer's modeline again.
+local function track_formatting()
+  local conform = require('conform')
+  if conform.format == format_with_state then
+    return
+  end
+  local format = conform.format
+  local function finish(ok, ...)
+    formatting = false
+    if not ok then
+      error(..., 0)
+    end
+    return ...
+  end
+  format_with_state = function(...)
+    formatting = true
+    return finish(pcall(format, ...))
+  end
+  conform.format = format_with_state
+end
+
 ---Add overrides that start the program behind a formatter's .cmd file.
 ---@param names string[] Formatters that conform defines.
 function M.setup_formatters(names)
   local conform = require('conform')
-  local group = vim.api.nvim_create_augroup('dotfiles-windows-command', { clear = true })
-  local starting ---@type string?
-  local use_launcher = {} ---@type table<string, boolean>
-
-  vim.api.nvim_create_autocmd('User', {
-    group = group,
-    pattern = 'ConformFormatPre',
-    desc = 'Note which formatter conform is about to start',
-    callback = function(args)
-      starting = vim.tbl_get(args, 'data', 'formatter', 'name')
-    end,
-  })
-
-  -- prettierd starts a background process first. When a save reaches its time limit, conform stops
-  -- the process that it started: Node.js, perhaps too early, or only cmd.exe. So run the launcher
-  -- after a stopped direct start, or the background process might never start. Conform reports a
-  -- process that printed nothing as an unknown error; a syntax error in the file has a message.
-  vim.api.nvim_create_autocmd('User', {
-    group = group,
-    pattern = 'ConformFormatPost',
-    desc = 'Run the launcher once after a stopped direct start',
-    callback = function(args)
-      local name = vim.tbl_get(args, 'data', 'formatter', 'name')
-      if name then
-        local message = vim.tbl_get(args.data, 'err', 'message') or ''
-        use_launcher[name] = message:find('unknown error', 1, true) ~= nil
-          and not use_launcher[name]
-      end
-    end,
-  })
+  track_formatting()
 
   for _, name in ipairs(names) do
     local ok, base = pcall(require, 'conform.formatters.' .. name)
@@ -141,9 +137,7 @@ function M.setup_formatters(names)
       local args_with_script ---@type string[]?
 
       function override.command(config, ctx)
-        local is_start = starting == name
-        starting, args_with_script = nil, nil
-
+        args_with_script = nil
         local command = evaluate(base.command, config, ctx)
         local target, node = resolve(command)
         if not node then
@@ -153,7 +147,7 @@ function M.setup_formatters(names)
         -- Node.js is only the right command together with the script. Keep the launcher when someone
         -- just asks for the command, or when a project replaces or extends the arguments.
         local key = ctx.range and config.range_args and 'range_args' or 'args'
-        if not is_start or use_launcher[name] or config[key] ~= override[key] then
+        if not formatting or config[key] ~= override[key] then
           return command
         end
         local args = evaluate(base[key], config, ctx)
