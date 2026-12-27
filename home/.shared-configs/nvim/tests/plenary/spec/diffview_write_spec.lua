@@ -840,6 +840,22 @@ describe('Diffview index writes', function()
     assert.equals('日本\nnew\n', stage())
   end)
 
+  it('keeps the current index encoding when undo restores identical text', function()
+    local cp932 = vim.iconv('日本\nrest\n', 'utf-8', 'cp932')
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { '日本', 'rest' })
+    load_index('日本\nrest\n', { '日本', 'rest' })
+    api.nvim_buf_set_lines(index, 0, 1, false, {})
+    assert.equals('rest\n', stage())
+    vim.bo[index].undolevels = vim.bo[index].undolevels
+    api.nvim_buf_set_lines(index, 0, 0, false, { '日本' })
+    assert.equals(cp932, stage())
+    -- The initial version was UTF-8 but its text matches the current CP932 blob.
+    navigate('undo 0')
+    assert.same({ '日本', 'rest' }, api.nvim_buf_get_lines(index, 0, -1, false))
+    assert.equals(cp932, stage())
+  end)
+
   it('does not reuse the initial encoding after undo history is pruned', function()
     local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
     vim.bo[working].fileencoding = 'utf-8'

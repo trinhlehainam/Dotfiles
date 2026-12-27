@@ -55,6 +55,7 @@ end
 ---@field tick integer
 ---@field replacements table<integer, boolean> Whole-buffer replacements by undo number
 ---@field written table<integer, {encoding: string, digest: string}> Previously staged versions
+---@field index_digest? string Decoded text of the current non-ASCII index blob
 ---@field current? dotfiles.IndexTransfer
 ---@field changes? table<integer, dotfiles.IndexEdit>
 
@@ -120,6 +121,7 @@ local function watch_index(bufnr, initial)
     tick = api.nvim_buf_get_changedtick(bufnr),
     replacements = {},
     written = { [0] = initial },
+    index_digest = initial and initial.digest,
   }
   histories[bufnr] = history
   api.nvim_buf_attach(bufnr, false, {
@@ -614,8 +616,11 @@ local function set_encoding(bufnr, file, writing)
     file.source, file.fenc = source or -1, fenc
   end
   if prior and digest == prior.digest then
-    -- The exact version was already validated. Git attributes still win.
-    saved = prior.encoding
+    -- Two saved versions can have identical text in different encodings.
+    -- Restore the old encoding only when undo also restores different text.
+    if digest ~= history.index_digest then
+      saved = prior.encoding
+    end
     if saved == 'cp932' and git_converts(file) then
       saved = 'utf-8'
     end
@@ -761,6 +766,7 @@ local function guard_write(adapter)
       file.encoding = encoding
       if seq then
         history.written[seq] = version
+        history.index_digest = version and version.digest
         if history.changes then
           remember_edits(bufnr, file, true)
         end
