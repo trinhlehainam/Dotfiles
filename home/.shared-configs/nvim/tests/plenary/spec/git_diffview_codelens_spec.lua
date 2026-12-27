@@ -295,6 +295,26 @@ describe('plugins.git Diffview hooks', function()
     end
   end)
 
+  it('keeps the merge side BOM in the text only when Git put it inside the conflict', function()
+    local bom = '\239\187\191'
+    local repo = new_repo()
+    for _, first_line in ipairs({ true, false }) do
+      local path = first_line and 'first.txt' or 'later.txt'
+      local working = open_working_file(repo, path, 'utf-8')
+      vim.bo[working].bomb = not first_line
+      local ours = make_buf(path)
+      api.nvim_buf_set_lines(ours, 0, -1, false, { bom .. 'ours' })
+      vim.bo[ours].modified = false
+      vim.bo[ours].modifiable = false
+      local ctx = { path = path, toplevel = repo, rev = { stage = 2 } }
+      hooks.diff_buf_read(ours, ctx)
+      hooks.diff_buf_win_enter(ours, 0, ctx)
+      local text = api.nvim_buf_get_lines(ours, 0, 1, false)[1]
+      assert.equals(bom .. 'ours', (vim.bo[working].bomb and bom or '') .. text)
+      assert.is_false(vim.bo[ours].modifiable)
+    end
+  end)
+
   it('leaves short UTF-8 text alone when its bytes also form valid Shift-JIS', function()
     assert_index_side(read_index_side(new_repo(), 'utf8.txt', '日本'), { '日本' }, 'utf-8')
   end)
@@ -310,8 +330,15 @@ describe('plugins.git Diffview hooks', function()
     end
 
     assert.equals(0, run('grep', '--no-index', '-I', '-q', '-e', '.').code)
+    -- Diffview-plus passes two configuration values before the binary probe.
+    local probe = { '-c', 'submodule.recurse=false', '-c', 'core.quotePath=false' }
+    vim.list_extend(probe, { 'grep', '-I', '--untracked', '-q', '-e', '.' })
+    assert.equals(0, run(unpack(probe)).code)
     -- Searches in the history need the user's locale.
-    local other = run('-c', 'alias.locale=!echo "$LC_ALL"', 'locale')
-    assert.equals(locale, vim.trim(other.stdout))
+    local show_locale = 'alias.locale=!echo "$LC_ALL"'
+    local config = run('-c', 'log.test=fix grep .$', '-c', show_locale, 'locale')
+    assert.equals(locale, vim.trim(config.stdout))
+    local search = run('-c', show_locale, 'locale', '--grep=fix grep .$')
+    assert.equals(locale .. ' --grep=fix grep .$', vim.trim(search.stdout))
   end)
 end)

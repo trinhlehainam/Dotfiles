@@ -228,7 +228,21 @@ return {
         git_cmd = require('utils.common').IS_WINDOWS and { 'git' } or {
           'sh',
           '-c',
-          'case " $* " in *" grep "*) export LC_ALL=C ;; esac; exec git "$@"',
+          -- Skip Git's global options and their values. Stop at the first
+          -- subcommand so a pattern, path or config value cannot change locale.
+          [[
+            skip=
+            for arg do
+              if [ "$skip" ]; then skip=; continue; fi
+              case "$arg" in
+                -c|-C|--git-dir|--work-tree|--namespace|--config-env) skip=1 ;;
+                -*) ;;
+                grep) export LC_ALL=C; break ;;
+                *) break ;;
+              esac
+            done
+            exec git "$@"
+          ]],
           'git',
         },
         hooks = {
