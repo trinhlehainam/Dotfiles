@@ -19,6 +19,8 @@ Biome requires a `biome.json` or `biome.jsonc` file, or an `@biomejs/biome` depe
 | Install or update all configured tools | `:MasonToolsInstall` or `:MasonToolsUpdate` |
 | Update installed parsers | `:TSUpdate` |
 
+Markuplint needs a config and a parser for JSX, TSX and Vue, so it runs on save only where a project configures it: a `.markuplintrc` or `markuplint.config.*` file, or a `markuplint` key or dependency in `package.json`, in the file's directory or any parent. It also runs when `.nvim/tooling.json` lists it as a linter or changes its arguments. `:Lint` always runs it.
+
 By default, nvim-lint skips `php`, `sh` and `bash` buffers on save. When linting on save is enabled for the session, set `lint_on_save` under `defaults` or a filetype in `.nvim/tooling.json` to override the language default. [Project settings](project-settings.md)
 
 In a PHP buffer with Intelephense attached, run `:IntelephenseIndexWorkspace` to reindex that workspace. It requests a graceful stop, then starts a replacement that can initialize while the old client is shutting down. Use `:IntelephenseIndexWorkspace!` to also request a cache clear.

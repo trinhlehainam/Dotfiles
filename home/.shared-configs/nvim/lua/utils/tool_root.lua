@@ -1,7 +1,31 @@
 local M = {}
 
----Find an optional tool's project without walking outside its repository.
+local DEPENDENCY_FIELDS = {
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+}
+
 ---Read manifests as JSON; a mention in scripts/descriptions is not a dependency.
+---@param text string
+---@param dependency string
+---@return boolean found
+---@return table? package Nil when the manifest is not a JSON object or array.
+local function has_dependency(text, dependency)
+  local ok, package = pcall(vim.json.decode, text)
+  if not ok or type(package) ~= 'table' then
+    return false
+  end
+  for _, field in ipairs(DEPENDENCY_FIELDS) do
+    if type(package[field]) == 'table' and type(package[field][dependency]) == 'string' then
+      return true, package
+    end
+  end
+  return false, package
+end
+
+---Find an optional tool's project without walking outside its repository.
 ---@param bufnr integer
 ---@param markers string[]
 ---@param dependency? string
@@ -23,18 +47,8 @@ function M.find(bufnr, markers, dependency)
       if file then
         local text = file:read('*a')
         file:close()
-        local ok, package = pcall(vim.json.decode, text)
-        if ok and type(package) == 'table' then
-          for _, field in ipairs({
-            'dependencies',
-            'devDependencies',
-            'peerDependencies',
-            'optionalDependencies',
-          }) do
-            if type(package[field]) == 'table' and type(package[field][dependency]) == 'string' then
-              return dir
-            end
-          end
+        if has_dependency(text, dependency) then
+          return dir
         end
       end
     end
@@ -52,6 +66,65 @@ function M.find(bufnr, markers, dependency)
     end
     dir = parent
   end
+end
+
+---@param path string
+---@param on_done fun(text?: string)
+local function read_file(path, on_done)
+  vim.uv.fs_open(path, 'r', 0, function(_, fd)
+    if not fd then
+      return on_done()
+    end
+    vim.uv.fs_fstat(fd, function(_, stat)
+      vim.uv.fs_read(fd, stat and stat.size or 0, 0, function(_, text)
+        vim.uv.fs_close(fd, function()
+          on_done(text)
+        end)
+      end)
+    end)
+  end)
+end
+
+---Check whether a tool that searches up to the filesystem root is configured for a file.
+---The lookup stays off the main loop because each directory can take milliseconds on a slow
+---filesystem. Nothing is cached, so a config added by another program counts at once.
+---@param path string Absolute file path.
+---@param markers string[]
+---@param name string Dependency or top-level key in package.json.
+---@param on_done fun(configured: boolean) Runs on the main loop.
+function M.is_configured(path, markers, name, on_done)
+  -- List parents first: Neovim's path functions are not all safe in luv callbacks.
+  local dirs = vim.iter(vim.fs.parents(path)):totable()
+
+  local function visit(index)
+    local pending, found = #markers + 1, false
+    local function finish(match)
+      found = found or match
+      pending = pending - 1
+      if pending > 0 then
+        return
+      end
+      if found or index == #dirs then
+        return vim.schedule(function()
+          on_done(found)
+        end)
+      end
+      visit(index + 1)
+    end
+
+    -- vim.fs.joinpath would drop a leading slash from Windows network paths.
+    local prefix = dirs[index]:gsub('/$', '') .. '/'
+    for _, marker in ipairs(markers) do
+      vim.uv.fs_stat(prefix .. marker, function(_, stat)
+        finish(stat ~= nil)
+      end)
+    end
+    read_file(prefix .. 'package.json', function(text)
+      local dependency, package = has_dependency(text or '', name)
+      finish(dependency or (package ~= nil and package[name] ~= nil))
+    end)
+  end
+  visit(1)
 end
 
 return M
