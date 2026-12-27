@@ -42,7 +42,7 @@ local function reuse(load, lifetime)
 
   local function start()
     started = started + 1
-    local run = { id = started, done = nio.control.event() }
+    local run = { id = started, time = vim.uv.now(), done = nio.control.event() }
     running = run
     local cwd = vim.uv.cwd()
     local clock = assert(vim.uv.clock_gettime('realtime'))
@@ -89,20 +89,22 @@ local function reuse(load, lifetime)
       local requested = started
       while true do
         local run = running
-        if not run then
+        -- PHP can hang, so do not wait for an old run.
+        if not run or vim.uv.now() - run.time > 10000 then
           local entry = kept
           if entry and is_current(entry) then
             nio.scheduler()
             return entry.result.value
           end
-          run = running or start()
+          run = running ~= run and running or start()
         end
         run.done.wait()
         if not run.ok then
           error(run.entry, 0)
         end
-        -- A run that began before this request may have missed a change, so check its paths first.
-        if run.id > requested or not run.entry.stamps then
+        -- A run that began before this request may have missed a change, so check its paths first or,
+        -- if it was not kept, use the next run.
+        if run.id > requested then
           return run.entry.result.value, run.entry.result.err
         end
       end
@@ -118,12 +120,12 @@ end
 ---@param folder string
 ---@param paths table<string, true>
 local function add_folders(folder, paths)
-  local _, entries = require('nio').uv.fs_scandir(folder)
-  if not entries then
+  if paths[folder] then
     return
   end
   paths[folder] = true
-  while true do
+  local _, entries = require('nio').uv.fs_scandir(folder)
+  while entries do
     local name, kind = vim.uv.fs_scandir_next(entries)
     if not name then
       return
@@ -135,30 +137,84 @@ local function add_folders(folder, paths)
   end
 end
 
+-- Runs the plugin's own code, then lists the paths behind its result.
+local with_paths = [[
+  ob_start();
+  %s;
+  $result = json_decode(ob_get_clean());
+  $paths = %s;
+  // Relative, because the project can have another path inside a container.
+  $paths = $paths?->map(fn ($path) => (string) str($path)->after(base_path(DIRECTORY_SEPARATOR)));
+  echo json_encode(['result' => $result, 'paths' => $paths]);
+]]
+
+local view_folders = [[
+  collect(app('view')->getFinder()->getPaths())
+    ->merge(collect(app('view')->getFinder()->getHints())->flatten())
+    ->filter(fn ($path) => is_dir($path) && !LaraveNvim::isVendor(realpath($path)))
+    ->unique()
+    ->values()
+]]
+
+local class_files = [[
+  !(($r ?? null) instanceof ReflectionClass) ? null : collect([$r->getName()])
+    ->merge(class_parents($r->getName()))
+    ->merge(class_implements($r->getName()))
+    ->merge(class_uses_recursive($r->getName()))
+    ->map(fn ($class) => (new ReflectionClass($class))->getFileName())
+    ->filter()
+    ->unique()
+    ->values()
+]]
+
+---@async
+---@return LaravelReuseResult
+local function run_php(app, code, paths)
+  local response, err = app('laravel.services.code'):run(with_paths:format(code, paths))
+  if err or not response.result then
+    -- For example, a class file that prints text.
+    err = err or require('laravel.utils.error'):new('PHP did not return a result')
+    return { value = {}, err = err }
+  end
+  require('nio').scheduler()
+  return {
+    value = response.result,
+    paths = response.paths and vim.tbl_map(vim.fs.abspath, response.paths),
+  }
+end
+
 local function register_views(app)
   local name = 'laravel.loaders.views_loader'
   app:bind('dotfiles.views_loader', name)
 
   local views = reuse(function()
-    -- The stamps replace the plugin's watchers, which also miss new subfolders.
+    local result
     local loader = app('dotfiles.views_loader', {
+      -- The stamps replace the plugin's watchers, which also miss new subfolders.
       ['laravel.core.watcher'] = { register = function() end },
+      ['laravel.services.code'] = {
+        fromTemplate = function(_, template)
+          result = run_php(app, require('laravel.php-templates.' .. template), view_folders)
+          return result.value, result.err
+        end,
+      },
     })
     local items, err = loader:load()
-    local folder = not err and app('laravel.services.path'):get('views')
-    if not folder then
+    if err then
       return { value = items, err = err }
     end
-    local paths = {}
-    add_folders(folder, paths)
+    local paths = result.paths and {}
+    for _, folder in ipairs(result.paths or {}) do
+      add_folders(folder, paths)
+    end
     require('nio').scheduler()
-    -- Views can also come from other places, such as modules.
-    for _, view in ipairs(items) do
+    -- Class components come from other folders.
+    for _, view in ipairs(paths and items or {}) do
       if not view.isVendor then
         paths[vim.fs.dirname(vim.fs.abspath(view.path))] = true
       end
     end
-    return { value = items, paths = vim.tbl_keys(paths) }
+    return { value = items, paths = paths and vim.tbl_keys(paths) }
   end, 60000)
 
   app:singleton(name, function()
@@ -171,26 +227,6 @@ local function register_views(app)
   return views.forget
 end
 
--- Runs the plugin's own code, then lists the files behind the class that it inspected.
-local with_files = [[
-  ob_start();
-  %s;
-  $result = json_decode(ob_get_clean());
-  $files = null;
-  if (($r ?? null) instanceof ReflectionClass) {
-    $files = collect([$r->getName()])
-      ->merge(class_parents($r->getName()))
-      ->merge(class_implements($r->getName()))
-      ->merge(class_uses_recursive($r->getName()))
-      ->map(fn ($class) => (new ReflectionClass($class))->getFileName())
-      ->filter()
-      ->map(fn ($file) => LaraveNvim::relativePath($file))
-      ->unique()
-      ->values();
-  }
-  echo json_encode(['result' => $result, 'files' => $files]);
-]]
-
 local function register_override_signs(app)
   local results = {}
 
@@ -198,15 +234,7 @@ local function register_override_signs(app)
     local key = vim.uv.cwd() .. '\n' .. code
     results[key] = results[key]
       or reuse(function()
-        local response, err = app('laravel.services.code'):run(with_files:format(code))
-        if err then
-          return { value = {}, err = err }
-        end
-        require('nio').scheduler()
-        return {
-          value = response.result,
-          paths = response.files and vim.tbl_map(vim.fs.abspath, response.files),
-        }
+        return run_php(app, code, class_files)
       end)
     return results[key].get()
   end
