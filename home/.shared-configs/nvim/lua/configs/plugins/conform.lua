@@ -1,5 +1,6 @@
 local common = require('utils.common')
 local project = require('configs.project')
+require('conform').formatters.rustywind = { command = require('utils.rustywind').command }
 local formatters_by_ft = vim.deepcopy(require('configs.lsp').formatters)
 
 local base_star_formatters = vim.deepcopy(formatters_by_ft['*'] or {})
