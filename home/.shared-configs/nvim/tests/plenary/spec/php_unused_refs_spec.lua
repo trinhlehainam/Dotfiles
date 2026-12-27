@@ -192,7 +192,7 @@ describe('Intelephense unused reference diagnostics', function()
     share({ lens(1, 'unused', '0 References') })
     assert_hint()
 
-    -- Later runs, after a changed file, neither repeat finished counts nor ask renderers.
+    -- Later runs neither repeat finished counts nor ask renderers.
     session.progress('begin')
     session.progress('end')
     assert_no_request(400)
@@ -322,13 +322,130 @@ describe('Intelephense unused reference diagnostics', function()
     assert_hint()
   end)
 
-  it('starts again when a renderer cancels its count', function()
+  for _, method in ipairs({ lens_method, resolve_method }) do
+    it('starts again once when something else cancels its ' .. method, function()
+      attach_indexed()
+      local _, id = request(lens_method)
+      if method == resolve_method then
+        session.cancelled = {}
+        local previous = id
+        vim.api.nvim_buf_set_lines(bufnr, 3, 4, false, { 'function another() {}' })
+        save()
+        local list
+        list, id = request(lens_method)
+        assert.is_not.equal(previous, id)
+        list(nil, { lens(1, 'unused'), lens(2, 'ignored') })
+        _, id = request(resolve_method, 'unused')
+        request(resolve_method, 'ignored')
+      end
+
+      -- Neovim drops the reply to a cancelled request without calling its handler.
+      client:cancel_request(id)
+      share({ lens(1, 'unused', '0 References') })
+      assert_hint()
+      assert_no_request(300)
+      save()
+      assert_no_request(300)
+    end)
+  end
+
+  it('does not reuse the old counts of a renderer that failed to refresh', function()
+    attach()
+    vim.lsp.codelens.enable(true, { bufnr = bufnr })
+    share({ lens(1, 'unused', '0 References') })
+    session.progress('begin')
+    session.progress('end')
+    share(nil, { code = -32603, message = 'code lens failed' })
+    assert.equals(1, #vim.lsp.codelens.get({ bufnr = bufnr }))
+
+    share({ lens(1, 'unused') })
+    request(resolve_method, 'unused')(nil, lens(1, 'unused', '1 Reference'))
+    wait_for_change(0)
+    assert.same({}, unused_diagnostics(bufnr))
+  end)
+
+  it('counts again after a failed count at the next save', function()
     attach_indexed()
     share({ lens(1, 'unused') })
-    request(resolve_method, 'unused')(nil, lens(1, 'unused', ''))
+    request(resolve_method, 'unused')({ code = -32603, message = 'resolve failed' })
     assert.same({}, unused_diagnostics(bufnr))
+    save()
     share({ lens(1, 'unused', '0 References') })
     assert_hint()
+  end)
+
+  it('starts again through another server when the counting one stops', function()
+    attach_indexed()
+    local stopped, stopped_session = client, session
+    request(lens_method)
+    local transport, sessions = server(
+      { codeLensProvider = { resolveProvider = true } },
+      function() end
+    )
+    local id = assert(
+      vim.lsp.start(vim.tbl_extend('force', config, { cmd = transport, name = 'intelephense' }), {
+        bufnr = bufnr,
+        reuse_client = function()
+          return false
+        end,
+      })
+    )
+    client, session = assert(vim.lsp.get_client_by_id(id)), sessions[1]
+    assert.is_true(vim.wait(1000, function()
+      return vim.lsp.buf_is_attached(bufnr, id)
+    end))
+    session.progress('begin')
+    session.progress('end')
+    -- Stop whichever server the refresh asked, before it answers.
+    assert.is_true(vim.wait(4000, function()
+      return #stopped_session.requests + #session.requests > 0
+    end))
+    if #session.requests > 0 then
+      stopped, client = client, stopped
+      stopped_session, session = session, stopped_session
+    end
+    stopped:stop(true)
+    share({ lens(1, 'unused', '0 References') })
+    assert_hint()
+  end)
+
+  it('stops waiting for indexing that never reports its end', function()
+    attach_indexed()
+    share({})
+    local now, offset = vim.uv.now, 0
+    vim.uv.now = function()
+      return now() + offset
+    end
+    session.progress('begin')
+    edit()
+    save()
+    local waited = vim.wait(300, function()
+      return #session.requests > 0
+    end)
+    offset = 20000
+    session.progress('report')
+    offset = 40000
+    local reported = vim.wait(3300, function()
+      return #session.requests > 0
+    end)
+    offset = 60000
+    local ok, err = pcall(share, { lens(1, 'unused', '0 References') })
+    vim.uv.now = now
+    assert.is_false(waited)
+    assert.is_false(reported)
+    assert.is_true(ok, err)
+    assert_hint()
+  end)
+
+  it('counts again when the first indexing ends after its time limit', function()
+    attach()
+    share({ lens(1, 'unused', '0 References') })
+    assert_hint()
+    session.progress('begin')
+    session.progress('end')
+    share({ lens(1, 'unused', '1 Reference') })
+    wait_for_change(1)
+    assert.same({}, unused_diagnostics(bufnr))
   end)
 
   it('keeps the hints when the server fails and retries at the next save', function()

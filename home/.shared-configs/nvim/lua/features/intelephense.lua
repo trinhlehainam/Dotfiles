@@ -10,6 +10,8 @@ local STOP_TIMEOUT = 5000
 local POLL_INTERVAL = 50
 local UNUSED_REFS_DELAY_MS = 100
 local UNUSED_REFS_PAUSE_MS = 3000
+-- Intelephense reports progress every 300 ms, so a longer silence means a lost end.
+local INDEXING_SILENCE_MS = 30000
 
 local INDEX_COMMAND = 'IntelephenseIndexWorkspace'
 
@@ -17,12 +19,13 @@ local INDEX_COMMAND = 'IntelephenseIndexWorkspace'
 ---@field timer? uv.uv_timer_t
 ---@field refresh_seq integer
 ---@field stale boolean The hints do not cover the current text yet.
----@field cancel? fun() Cancels the requests in flight. Set while a refresh runs.
+---@field replaced table<lsp.CodeLens, true> Drawn lenses that the renderer's last list outdated.
+---@field running? { client: vim.lsp.Client, ids: table<integer, true> } Requests of a refresh.
 
 local commands_registered = false
 ---@type table<integer, table<integer, true>>
 local active_clients = {}
----@type table<integer, true> Clients still indexing, where uses in unindexed files are missed.
+---@type table<integer, integer> Clients still indexing, with the time of their last report.
 local indexing = {}
 ---@type table<integer, true> Clients that finished indexing at least once.
 local indexed = {}
@@ -182,9 +185,11 @@ end
 local function cancel_unused_reference_refresh(state)
   reset_unused_reference_refresh_timer(state)
   state.refresh_seq = state.refresh_seq + 1
-  if state.cancel then
-    state.cancel()
-    state.cancel = nil
+  local running = state.running
+  -- Cleared first, so that LspRequest can tell a cancellation from outside.
+  state.running = nil
+  for request_id in pairs(running and running.ids or {}) do
+    running.client:cancel_request(request_id)
   end
 end
 
@@ -316,10 +321,11 @@ end
 
 ---@param lenses lsp.CodeLens[]
 ---@param rendered lsp.CodeLens[]
-local function reuse_rendered_counts(lenses, rendered)
+---@param replaced table<lsp.CodeLens, true>
+local function reuse_rendered_counts(lenses, rendered, replaced)
   local by_line = {}
   for _, lens in ipairs(rendered) do
-    if lens.command and lens.command.title ~= '' then
+    if lens.command and lens.command.title ~= '' and not replaced[lens] then
       local line = lens.range.start.line
       by_line[line] = by_line[line] or {}
       table.insert(by_line[line], lens)
@@ -342,12 +348,8 @@ local schedule_unused_reference_refresh
 ---@param state dotfiles.IntelephenseUnusedRefsState
 local function refresh_unused_reference_diagnostics(bufnr, client, state)
   local seq = state.refresh_seq
-  local running = {}
-  state.cancel = function()
-    for request_id in pairs(running) do
-      client:cancel_request(request_id)
-    end
-  end
+  local running = { client = client, ids = {} }
+  state.running = running
 
   -- A request can fail or call back before it returns.
   ---@param method string
@@ -361,7 +363,7 @@ local function refresh_unused_reference_diagnostics(bufnr, client, state)
       end
       settled = true
       if request_id then
-        running[request_id] = nil
+        running.ids[request_id] = nil
       end
       on_reply(err, result)
     end
@@ -371,25 +373,28 @@ local function refresh_unused_reference_diagnostics(bufnr, client, state)
     if not ok then
       settle({ code = vim.lsp.protocol.ErrorCodes.InternalError, message = 'not sent' })
     elseif request_id and not settled then
-      running[request_id] = true
+      running.ids[request_id] = true
     end
   end
 
+  local failed = false
   ---@param lenses lsp.CodeLens[]
   local function publish(lenses)
-    state.cancel, state.stale = nil, false
+    state.running = nil
+    -- Failed counts, and counts from before indexing ended, need another refresh.
+    state.stale = failed or indexing[client.id] ~= nil or not indexed[client.id]
     set_unused_reference_diagnostics(bufnr, client, lenses)
   end
 
   local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
   send(Methods.textDocument_codeLens, params, function(err, lenses)
     if err then
-      state.cancel = nil
+      state.running = nil
       return -- Keep the old hints until the next save, pause or edit.
     end
 
     lenses = lenses or {}
-    reuse_rendered_counts(lenses, get_cached_codelenses(bufnr, client.id))
+    reuse_rendered_counts(lenses, get_cached_codelenses(bufnr, client.id), state.replaced)
     local unresolved = {}
     if client:supports_method(Methods.codeLens_resolve, bufnr) then
       for index, lens in ipairs(lenses) do
@@ -407,12 +412,9 @@ local function refresh_unused_reference_diagnostics(bufnr, client, state)
     -- Together, because the server shares parsed files between running searches.
     for _, index in ipairs(unresolved) do
       send(Methods.codeLens_resolve, lenses[index], function(resolve_err, lens)
-        if not resolve_err and lens then
-          if lens.command and lens.command.title == '' then
-            -- The renderer cancelled this count. Start again rather than miss a hint.
-            schedule_unused_reference_refresh(bufnr, state, UNUSED_REFS_PAUSE_MS)
-            return
-          end
+        if resolve_err or not lens then
+          failed = true
+        else
           lenses[index] = lens
         end
         pending = pending - 1
@@ -440,11 +442,16 @@ schedule_unused_reference_refresh = function(bufnr, state, delay)
       clear_unused_reference_diagnostics(bufnr)
       return
     end
-    if indexing[client.id] or not is_displayed(bufnr) then
-      return -- The end of indexing and BufWinEnter schedule stale buffers again.
+    if not is_displayed(bufnr) then
+      return -- BufWinEnter schedules stale buffers again.
     end
 
-    if is_renderer_busy(bufnr, client) then
+    local reported = indexing[client.id]
+    local wait = reported and reported + INDEXING_SILENCE_MS - vim.uv.now() or 0
+    if wait > 0 then
+      -- The end of indexing schedules stale buffers sooner.
+      schedule_unused_reference_refresh(bufnr, state, math.min(wait, UNUSED_REFS_PAUSE_MS))
+    elseif is_renderer_busy(bufnr, client) then
       schedule_unused_reference_refresh(bufnr, state, UNUSED_REFS_DELAY_MS)
     else
       refresh_unused_reference_diagnostics(bufnr, client, state)
@@ -459,7 +466,7 @@ local function attach_unused_reference_updates_once(bufnr)
     return
   end
 
-  local state = { refresh_seq = 0, stale = true }
+  local state = { refresh_seq = 0, stale = true, replaced = {} }
   unused_refs_states[bufnr] = state
   pcall(vim.api.nvim_clear_autocmds, { group = unused_refs_augroup, buffer = bufnr })
   vim.api.nvim_create_autocmd({ 'BufWritePost', 'BufWinEnter' }, {
@@ -467,8 +474,33 @@ local function attach_unused_reference_updates_once(bufnr)
     buffer = bufnr,
     callback = function()
       -- A running refresh already covers the current text.
-      if state.stale and not state.cancel then
+      if state.stale and not state.running then
         schedule_unused_reference_refresh(bufnr, state, UNUSED_REFS_DELAY_MS)
+      end
+    end,
+  })
+  vim.api.nvim_create_autocmd('LspRequest', {
+    group = unused_refs_augroup,
+    buffer = bufnr,
+    callback = function(args)
+      -- The renderer cancels every lens request of the buffer when it is switched off or
+      -- asks again. Neovim does not pass the reply on, so start the refresh again.
+      local request, running = args.data.request, state.running
+      local is_own = running
+        and running.client.id == args.data.client_id
+        and running.ids[args.data.request_id]
+      if is_own and request.type == 'cancel' then
+        schedule_unused_reference_refresh(bufnr, state, UNUSED_REFS_DELAY_MS)
+      elseif
+        not is_own
+        and request.type == 'complete'
+        and request.method == Methods.textDocument_codeLens
+      then
+        -- This precedes the renderer's handler, which keeps the old lenses after an error.
+        state.replaced = {}
+        for _, lens in ipairs(get_cached_codelenses(bufnr, args.data.client_id)) do
+          state.replaced[lens] = true
+        end
       end
     end,
   })
@@ -500,6 +532,9 @@ local function attach_unused_reference_updates_once(bufnr)
       if not has_active_client_in_buffer(args.buf) then
         clear_unused_reference_state(args.buf)
         clear_unused_reference_diagnostics(args.buf)
+      elseif state.stale then
+        -- Another server takes over a refresh that this one left unanswered.
+        schedule_unused_reference_refresh(args.buf, state, UNUSED_REFS_DELAY_MS)
       end
 
       if next(active_clients) == nil then
@@ -557,22 +592,25 @@ end
 
 vim.api.nvim_create_autocmd('LspProgress', {
   group = unused_refs_augroup,
-  pattern = { 'begin', 'end' },
   callback = function(args)
     local client_id = args.data.client_id
     local client = vim.lsp.get_client_by_id(client_id)
-    if not client or client.name ~= 'intelephense' then
+    local value = args.data.params.value
+    if not client or client.name ~= 'intelephense' or type(value) ~= 'table' then
       return
     end
 
     -- Intelephense reports progress only for indexing.
     local bufnrs = active_clients[client_id] or {}
-    if args.data.params.value.kind == 'begin' then
-      indexing[client_id] = true
+    if value.kind == 'report' then
+      indexing[client_id] = indexing[client_id] and vim.uv.now()
+      return
+    elseif value.kind == 'begin' then
+      indexing[client_id] = vim.uv.now()
       for bufnr in pairs(bufnrs) do
         local state = unused_refs_states[bufnr]
-        if state then
-          cancel_unused_reference_refresh(state)
+        if state and state.stale then
+          schedule_unused_reference_refresh(bufnr, state, UNUSED_REFS_PAUSE_MS)
         end
       end
       return
