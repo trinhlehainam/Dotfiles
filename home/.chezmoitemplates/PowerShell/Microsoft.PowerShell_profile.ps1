@@ -128,4 +128,75 @@ if (Test-Command bat)
 
 Invoke-Expression (&starship init powershell)
 fnm env --use-on-cd | Out-String | Invoke-Expression
-Invoke-Expression (& { (zoxide init powershell | Out-String) })
+
+# fnm starts in every folder with a package.json, but there only an "engines" field can change the version.
+# "\u" may spell that name with escapes.
+if ($env:FNM_VERSION_FILE_STRATEGY -eq 'local' -and (Test-Path function:Set-FnmOnLoad))
+{
+	$global:fnmOnLoad = ${function:Set-FnmOnLoad}
+	function global:Set-FnmOnLoad
+	{
+		$skip = $false
+		try
+		{
+			$skip = (Test-Path package.json) -and -not (Test-Path .nvmrc) -and -not (Test-Path .node-version) -and
+				-not (Select-String -LiteralPath package.json -Pattern 'engines|\\u' -Quiet -ErrorAction Stop)
+		} catch
+		{
+			# Leave a file that cannot be read to fnm.
+		}
+		if (-not $skip) { & $fnmOnLoad }
+	}
+}
+
+# zoxide's own hook holds back the first prompt in a new folder until "zoxide add" ends.
+# Its documented --hook none and --no-cmd leave room for a hook that does not wait.
+$global:zoxidePath = (Get-Command zoxide -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Path
+if ($zoxidePath -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage')
+{
+	Invoke-Expression (& { (zoxide init powershell --hook none --no-cmd | Out-String) })
+	$global:zoxideAdd = $null
+	$global:zoxideLast = $PWD.ProviderPath
+
+	# Two adds at once could lose one, and a query should find the folder just visited.
+	function global:Wait-ZoxideAdd
+	{
+		if ($zoxideAdd) { $null = $zoxideAdd.WaitForExit(5000) }
+	}
+
+	function global:Add-ZoxideFolder
+	{
+		if ($PWD.ProviderPath -eq $zoxideLast) { return }
+		$global:zoxideLast = $PWD.ProviderPath
+		if ($PWD.Provider.Name -ne 'FileSystem') { return }
+		try
+		{
+			Wait-ZoxideAdd
+			# Double a backslash at the end, as in "C:\", or it would escape the quote.
+			$start = New-Object Diagnostics.ProcessStartInfo $zoxidePath, ('add -- "{0}"' -f ($zoxideLast -replace '\\+$', '$0$0'))
+			$start.UseShellExecute = $false
+			$start.CreateNoWindow = $true
+			$global:zoxideAdd = [Diagnostics.Process]::Start($start)
+		} catch
+		{
+			# A folder that is not recorded must not break the prompt.
+		}
+	}
+
+	function global:z { Wait-ZoxideAdd; __zoxide_z @args }
+	function global:zi { Wait-ZoxideAdd; __zoxide_zi @args }
+
+	# Loading the profile again must not wrap this prompt in itself.
+	if ("$function:prompt" -notlike '*Add-ZoxideFolder*')
+	{
+		$global:zoxidePrompt = $function:prompt
+		function global:prompt
+		{
+			& $zoxidePrompt
+			$null = Add-ZoxideFolder
+		}
+	}
+} else
+{
+	Invoke-Expression (& { (zoxide init powershell | Out-String) })
+}
