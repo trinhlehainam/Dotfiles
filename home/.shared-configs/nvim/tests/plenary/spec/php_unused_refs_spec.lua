@@ -21,7 +21,7 @@ local function unused_diagnostics(bufnr)
 end
 
 describe('Intelephense unused reference diagnostics', function()
-  local bufnr, client, session, respond, diagnostic_changes, original_get
+  local bufnr, client, session, respond, diagnostic_changes
 
   before_each(function()
     bufnr = vim.api.nvim_create_buf(false, false)
@@ -33,7 +33,8 @@ describe('Intelephense unused reference diagnostics', function()
       'function other() {}',
     })
     vim.bo[bufnr].filetype = 'php'
-    original_get = vim.lsp.codelens.get
+    -- Only displayed buffers get hints.
+    vim.api.nvim_set_current_buf(bufnr)
     diagnostic_changes = 0
     vim.api.nvim_create_autocmd('DiagnosticChanged', {
       buffer = bufnr,
@@ -63,7 +64,6 @@ describe('Intelephense unused reference diagnostics', function()
   end
 
   after_each(function()
-    vim.lsp.codelens.get = original_get
     vim.lsp.codelens.enable(false, { bufnr = bufnr })
     codelens.detach_all(bufnr)
     if client then
@@ -83,7 +83,7 @@ describe('Intelephense unused reference diagnostics', function()
 
   local function request(method, symbol)
     assert.is_true(
-      vim.wait(1500, function()
+      vim.wait(5000, function()
         return #session.requests > 0
       end),
       'expected ' .. method
@@ -95,12 +95,27 @@ describe('Intelephense unused reference diagnostics', function()
     else
       assert.equals(vim.uri_from_bufnr(bufnr), incoming.params.textDocument.uri)
     end
-    return incoming.reply
+    return incoming.reply, incoming.id
+  end
+
+  local function save()
+    vim.api.nvim_exec_autocmds('BufWritePost', { buffer = bufnr })
+  end
+
+  local function edit(text)
+    vim.api.nvim_buf_set_lines(bufnr, 2, 3, false, { text or 'function edited() {}' })
+  end
+
+  ---Attach to a server that has finished indexing.
+  local function attach_indexed()
+    attach()
+    session.progress('begin')
+    session.progress('end')
   end
 
   local function wait_for_change(previous)
     assert.is_true(
-      vim.wait(500, function()
+      vim.wait(1000, function()
         return diagnostic_changes > previous
       end),
       'expected a diagnostic update'
@@ -135,72 +150,80 @@ describe('Intelephense unused reference diagnostics', function()
     request(lens_method)(err, lenses)
   end
 
-  it('restores a hint after deleting and restoring its symbol through the fallback', function()
-    attach()
+  it('restores a hint after deleting and restoring its symbol', function()
+    attach_indexed()
     share({ lens(1, 'unused') })
     request(resolve_method, 'unused')(nil, lens(1, 'unused', '0 References'))
     assert_hint()
 
     local previous = diagnostic_changes
     vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, {})
+    save()
     share({})
     wait_for_change(previous)
     assert.same({}, unused_diagnostics(bufnr))
 
     vim.api.nvim_buf_set_lines(bufnr, 1, 1, false, { 'function unused() {}' })
+    save()
     share({ lens(1, 'unused') })
     request(resolve_method, 'unused')(nil, lens(1, 'unused', '0 References'))
     assert_hint()
   end)
 
-  it('resolves a native cached lens before publishing its UTF-16 hint at a byte column', function()
+  it('publishes a UTF-16 hint at a byte column', function()
     local prefix = '/* 😀 */ function '
     vim.api.nvim_buf_set_lines(bufnr, 1, 2, false, { prefix .. 'unused() {}' })
-    attach()
-    vim.lsp.codelens.enable(true, { bufnr = bufnr })
+    attach_indexed()
     local utf16_column = vim.str_utfindex(prefix, 'utf-16', #prefix)
-    share({ lens(1, 'unused', nil, utf16_column) })
-    local resolve = request(resolve_method, 'unused')
-    assert.same({}, unused_diagnostics(bufnr))
-    resolve(nil, lens(1, 'unused', '0 References', utf16_column))
+    share({ lens(1, 'unused', '0 References', utf16_column) })
     assert_hint(#prefix)
   end)
 
-  it('completes an empty fallback response once without resolving anything', function()
+  it('waits until indexing ends, then asks the renderers and the hints again', function()
     attach()
-    local previous = diagnostic_changes
+    codelens.set_context(bufnr, 'diffview', 'eol')
     share({})
-    wait_for_change(previous)
-    assert.same({}, unused_diagnostics(bufnr))
-    assert_no_request()
-    assert.equals(previous + 1, diagnostic_changes)
-  end)
+    session.progress('begin')
+    vim.api.nvim_exec_autocmds('BufWinEnter', { buffer = bufnr })
+    assert_no_request(400)
 
-  it('keeps the original response intact when resolving only part of a batch', function()
-    attach()
-    local response = { lens(1, 'unused'), lens(2, 'ignored', '1 Reference') }
-    local original = vim.deepcopy(response)
-    share(response)
-    request(resolve_method, 'unused')(nil, lens(1, 'unused', '0 References'))
+    session.progress('end')
+    share({ lens(1, 'unused', '0 References') })
+    share({ lens(1, 'unused', '0 References') })
     assert_hint()
-    assert.same(original, response)
-    assert.same({}, session.requests)
+
+    -- Later runs, after a changed file, neither repeat finished counts nor ask renderers.
+    session.progress('begin')
+    session.progress('end')
+    assert_no_request(400)
   end)
 
-  it('publishes a delayed success after the first resolve is rejected', function()
-    respond = function(method, params)
-      if method == resolve_method and params.data.symbol == 'rejected' then
-        return false
-      end
-    end
-    attach()
-    vim.lsp.codelens.enable(true, { bufnr = bufnr })
-    share({ lens(1, 'rejected'), lens(1, 'unused') })
-    request(resolve_method, 'rejected')
-    local reply = request(resolve_method, 'unused')
+  it('drops a refresh that indexing interrupts and repeats it afterwards', function()
+    attach_indexed()
+    share({ lens(1, 'unused') })
+    local early, id = request(resolve_method, 'unused')
+    session.progress('begin')
+    assert.same({ id }, session.cancelled)
+    early(nil, lens(1, 'unused', '0 References'))
     assert.same({}, unused_diagnostics(bufnr))
 
-    reply(nil, lens(1, 'unused', '0 References'))
+    session.progress('end')
+    share({ lens(1, 'unused', '1 Reference') })
+    wait_for_change(0)
+    assert.same({}, unused_diagnostics(bufnr))
+  end)
+
+  it('reuses the counts already drawn and publishes the rest together', function()
+    attach_indexed()
+    codelens.set_context(bufnr, 'diffview', 'eol')
+    share({ lens(1, 'unused') })
+    request(resolve_method, 'unused')(nil, lens(1, 'unused', '0 References'))
+
+    share({ lens(1, 'unused'), lens(2, 'ignored'), lens(3, 'other') })
+    local ignored = request(resolve_method, 'ignored')
+    request(resolve_method, 'other')(nil, lens(3, 'other', '2 References'))
+    assert.same({}, unused_diagnostics(bufnr))
+    ignored(nil, lens(2, 'ignored', '1 Reference'))
     assert_hint()
     assert.equals(1, diagnostic_changes)
   end)
@@ -212,162 +235,123 @@ describe('Intelephense unused reference diagnostics', function()
         return false
       end
     end
-    attach()
-    vim.lsp.codelens.enable(true, { bufnr = bufnr })
+    attach_indexed()
     share({ lens(1, 'unused'), lens(2, 'ignored'), lens(3, 'other') })
     request(resolve_method, 'unused')
     local failed = request(resolve_method, 'ignored')
-    local late = request(resolve_method, 'other')
-    local previous = diagnostic_changes
+    local other = request(resolve_method, 'other')
     local ignored = lens(2, 'ignored', '0 References')
     failed({ code = -32603, message = 'resolve failed' }, ignored)
     failed(nil, ignored)
     assert.same({}, unused_diagnostics(bufnr))
-    assert.equals(0, previous)
-    assert.equals(previous, diagnostic_changes)
 
-    late(nil, lens(3, 'other', '0 References'))
-    late(nil, ignored)
+    other(nil, lens(3, 'other', '0 References'))
+    other(nil, ignored)
     local rows = vim.tbl_map(function(hint)
       return hint.lnum
     end, unused_diagnostics(bufnr))
     table.sort(rows)
     assert.same({ 1, 3 }, rows)
-    assert.equals(previous + 1, diagnostic_changes)
-  end)
-
-  it('discards outstanding resolves after an edit and after a real LSP detach', function()
-    attach()
-    share({ lens(1, 'unused') })
-    local after_edit = request(resolve_method, 'unused')
-    vim.api.nvim_buf_set_lines(bufnr, 2, 3, false, { 'function edited() {}' })
-    after_edit(nil, lens(1, 'unused', '0 References'))
-    assert.same({}, unused_diagnostics(bufnr))
-
-    share({ lens(1, 'unused') })
-    local after_detach = request(resolve_method, 'unused')
-    vim.lsp.buf_detach_client(bufnr, client.id)
-    after_detach(nil, lens(1, 'unused', '0 References'))
-    assert.same({}, unused_diagnostics(bufnr))
-  end)
-
-  it(
-    'does no cache scans while typing and accepts identical data with new lens identity',
-    function()
-      local scans = 0
-      vim.lsp.codelens.get = function(filter)
-        scans = scans + 1
-        return original_get(filter)
-      end
-      attach()
-      for index = 1, 50 do
-        vim.api.nvim_buf_set_lines(bufnr, 2, 3, false, { '// edit ' .. index })
-      end
-      assert_no_request(250)
-      assert.equals(0, scans)
-
-      vim.lsp.codelens.enable(true, { bufnr = bufnr })
-      local unused = lens(1, 'unused', '0 References')
-      share({ unused })
-      wait_for_change(0)
-      assert_hint()
-
-      local previous = diagnostic_changes
-      session.refresh_lenses()
-      share({ vim.deepcopy(unused) })
-      wait_for_change(previous)
-      assert_hint()
-
-      previous = diagnostic_changes
-      assert.is_true(client:request(resolve_method, unused, function() end, bufnr))
-      request(resolve_method, 'unused')(nil, unused)
-      assert_no_request()
-      assert.equals(previous, diagnostic_changes)
-    end
-  )
-
-  it('falls back once without treating its own completion as a shared cache refresh', function()
-    local scans = 0
-    vim.lsp.codelens.get = function(filter)
-      scans = scans + 1
-      return original_get(filter)
-    end
-    attach()
-    share({ lens(1, 'unused', '0 References') })
-    assert_hint()
-    assert_no_request()
-    assert.equals(0, scans)
     assert.equals(1, diagnostic_changes)
+    assert_no_request(300)
   end)
 
-  it('rejects a completed shared request from before the latest edit', function()
-    attach()
-    codelens.set_context(bufnr, 'diffview', 'eol')
-    local stale = request(lens_method)
-    vim.api.nvim_buf_set_lines(bufnr, 2, 3, false, { '// changed' })
-    stale(nil, { lens(1, 'unused', '0 References') })
-    assert_no_request(350)
-    assert.same({}, unused_diagnostics(bufnr))
+  it('cancels every running count and keeps the old hints at an edit', function()
+    attach_indexed()
     share({ lens(1, 'unused', '0 References') })
     assert_hint()
+
+    edit()
+    save()
+    share({ lens(1, 'unused'), lens(2, 'edited') })
+    local late, id = request(resolve_method, 'unused')
+    local _, other_id = request(resolve_method, 'edited')
+    edit('function edited_again() {}')
+    table.sort(session.cancelled)
+    assert.same({ id, other_id }, session.cancelled)
+    late(nil, lens(1, 'unused', '5 References'))
+    assert_hint()
+    assert_no_request(300)
   end)
 
-  it('consumes both shared replies when requests overlap at the same buffer version', function()
-    -- Neovim 0.13's native renderer cancels overlap. Drive two real requests
-    -- with a cache provider that retains both, as the PHP handler allows.
-    local cached = {}
-    vim.lsp.codelens.get = function()
-      return cached
-    end
-    attach()
-    for _ = 1, 2 do
-      local params = { textDocument = vim.lsp.util.make_text_document_params(bufnr) }
-      assert.is_true(client:request(lens_method, params, function(_, result)
-        cached = vim.tbl_map(function(item)
-          return { lens = item, client_id = client.id }
-        end, result)
-      end, bufnr))
-    end
-    local first, second = request(lens_method), request(lens_method)
-    first(nil, { lens(1, 'unused', '0 References') })
-    wait_for_change(0)
-    assert_hint()
-
-    local previous = diagnostic_changes
-    second(nil, {})
-    wait_for_change(previous)
-    assert.same({}, unused_diagnostics(bufnr))
-    assert_no_request()
-  end)
-
-  it('falls back when a native response error leaves the old cache intact', function()
-    attach()
-    vim.lsp.codelens.enable(true, { bufnr = bufnr })
-    share({ lens(1, 'unused', '1 Reference') })
-    wait_for_change(0)
-    assert.same({}, unused_diagnostics(bufnr))
-
-    local filter = { bufnr = bufnr, client_id = client.id }
-    local previous = vim.lsp.codelens.get(filter)[1].lens
-    session.refresh_lenses()
-    share(nil, { code = -32603, message = 'code lens failed' })
-    assert.is_true(rawequal(previous, vim.lsp.codelens.get(filter)[1].lens))
-    share({ lens(1, 'unused', '0 References') })
-    assert_hint()
-  end)
-
-  it('clears a hint on a fresh empty native response without a fallback', function()
-    attach()
-    vim.lsp.codelens.enable(true, { bufnr = bufnr })
-    share({ lens(1, 'unused', '0 References') })
-    wait_for_change(0)
-    assert_hint()
-
-    local previous = diagnostic_changes
-    session.refresh_lenses()
+  it('asks nothing while typing and once after a pause', function()
+    attach_indexed()
     share({})
-    wait_for_change(previous)
+    for index = 1, 50 do
+      edit('// edit ' .. index)
+    end
+    assert_no_request(300)
+    share({ lens(1, 'unused', '0 References') })
+    assert_hint()
+    assert_no_request(300)
+  end)
+
+  it('does not restart a running or finished refresh at a save', function()
+    attach_indexed()
+    share({ lens(1, 'unused') })
+    local resolve = request(resolve_method, 'unused')
+    save()
+    assert_no_request(300)
+    assert.same({}, session.cancelled)
+    resolve(nil, lens(1, 'unused', '0 References'))
+    assert_hint()
+    save()
+    assert_no_request(300)
+  end)
+
+  it('stops when the buffer is hidden and starts again when it is shown', function()
+    attach_indexed()
+    share({ lens(1, 'unused'), lens(2, 'ignored') })
+    local resolve, id = request(resolve_method, 'unused')
+    local _, other_id = request(resolve_method, 'ignored')
+    vim.cmd.split()
+    vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(false, true))
+    assert.same({}, session.cancelled)
+
+    vim.cmd.only()
+    vim.wait(100)
+    table.sort(session.cancelled)
+    assert.same({ id, other_id }, session.cancelled)
+    resolve(nil, lens(1, 'unused', '0 References'))
+    edit()
+    save()
+    assert_no_request(300)
+
+    vim.api.nvim_set_current_buf(bufnr)
+    share({ lens(1, 'unused', '0 References') })
+    assert_hint()
+  end)
+
+  it('starts again when a renderer cancels its count', function()
+    attach_indexed()
+    share({ lens(1, 'unused') })
+    request(resolve_method, 'unused')(nil, lens(1, 'unused', ''))
     assert.same({}, unused_diagnostics(bufnr))
-    assert_no_request()
+    share({ lens(1, 'unused', '0 References') })
+    assert_hint()
+  end)
+
+  it('keeps the hints when the server fails and retries at the next save', function()
+    attach_indexed()
+    share({ lens(1, 'unused', '0 References') })
+    assert_hint()
+    edit()
+    save()
+    share(nil, { code = -32603, message = 'code lens failed' })
+    assert_hint()
+    save()
+    share({ lens(1, 'unused', '1 Reference') })
+    wait_for_change(1)
+    assert.same({}, unused_diagnostics(bufnr))
+  end)
+
+  it('cancels the running count when the server detaches', function()
+    attach_indexed()
+    share({ lens(1, 'unused') })
+    local late, id = request(resolve_method, 'unused')
+    vim.lsp.buf_detach_client(bufnr, client.id)
+    assert.same({ id }, session.cancelled)
+    late(nil, lens(1, 'unused', '0 References'))
+    assert.same({}, unused_diagnostics(bufnr))
   end)
 end)
