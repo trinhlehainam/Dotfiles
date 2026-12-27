@@ -106,20 +106,25 @@ function M.setup_formatters(names)
     pattern = 'ConformFormatPre',
     desc = 'Note which formatter conform is about to start',
     callback = function(args)
-      starting = args.data.formatter.name
+      starting = vim.tbl_get(args, 'data', 'formatter', 'name')
     end,
   })
 
   -- prettierd starts a background process first. When a save reaches its time limit, conform stops
   -- the process that it started: Node.js, perhaps too early, or only cmd.exe. So run the launcher
-  -- after a failure, or the background process might never start.
+  -- after a stopped direct start, or the background process might never start. Conform reports a
+  -- process that printed nothing as an unknown error; a syntax error in the file has a message.
   vim.api.nvim_create_autocmd('User', {
     group = group,
     pattern = 'ConformFormatPost',
-    desc = 'Run the launcher once after a failed direct start',
+    desc = 'Run the launcher once after a stopped direct start',
     callback = function(args)
-      local name = args.data.formatter.name
-      use_launcher[name] = args.data.err ~= nil and not use_launcher[name]
+      local name = vim.tbl_get(args, 'data', 'formatter', 'name')
+      if name then
+        local message = vim.tbl_get(args.data, 'err', 'message') or ''
+        use_launcher[name] = message:find('unknown error', 1, true) ~= nil
+          and not use_launcher[name]
+      end
     end,
   })
 

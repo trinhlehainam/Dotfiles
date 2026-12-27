@@ -49,11 +49,30 @@ describe('programs behind Windows launchers', function()
     end, runner.build_cmd(name, runner.build_context(bufnr, config, range), config))
   end
 
-  local function finish(name, err)
-    vim.api.nvim_exec_autocmds('User', {
-      pattern = 'ConformFormatPost',
-      data = { formatter = { name = name }, err = err },
+  ---Run conform itself with a stubbed process.
+  ---@return string[][] started First two arguments of each process.
+  local function format(names, result)
+    result = result or { code = 0, stdout = 'text\n', stderr = '' }
+    local started, system, executable = {}, vim.system, vim.fn.executable
+    vim.fn.executable = function()
+      return 1
+    end
+    vim.system = function(command, _, on_exit)
+      started[#started + 1] = vim.tbl_map(vim.fs.normalize, vim.list_slice(command, 1, 2))
+      vim.schedule(function()
+        on_exit(result)
+      end)
+      return { pid = 0 }
+    end
+    local ok, err = pcall(conform.format, {
+      bufnr = bufnr,
+      formatters = names,
+      timeout_ms = 5000,
+      quiet = true,
     })
+    vim.system, vim.fn.executable = system, executable
+    assert(ok, err)
+    return started
   end
 
   local function setup(...)
@@ -71,6 +90,7 @@ describe('programs behind Windows launchers', function()
     bufnr = vim.api.nvim_create_buf(true, false)
     vim.api.nvim_buf_set_name(bufnr, file)
     file = vim.fs.normalize(vim.api.nvim_buf_get_name(bufnr))
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { 'text' })
 
     node = write(join(root, 'nodejs', 'node.exe'))
     local modules = join(root, 'mason dir', 'packages', 'prettierd', 'node_modules')
@@ -120,6 +140,15 @@ describe('programs behind Windows launchers', function()
     )
   end)
 
+  it('covers every formatter of a list in a real conform run', function()
+    local modules = join(root, 'mason dir', 'packages', 'rustywind', 'node_modules')
+    local wind = write(join(modules, 'rustywind', 'bin', 'rustywind'))
+    write(join(modules, '.bin', 'rustywind.cmd'), npm_launcher('..\\rustywind\\bin\\rustywind'))
+    link('rustywind', 'rustywind\\node_modules\\.bin\\rustywind.cmd')
+    setup('rustywind', 'prettierd')
+    assert.same({ { node, wind }, { node, script } }, format({ 'rustywind', 'prettierd' }))
+  end)
+
   it('prefers a node.exe beside the npm launcher', function()
     local own = write(join(vim.fs.dirname(script), '../../../.bin/node.exe'))
     setup('prettierd')
@@ -137,15 +166,23 @@ describe('programs behind Windows launchers', function()
     assert.equals(launcher, info())
   end)
 
-  it('runs the launcher once after a failure', function()
+  it('runs the launcher once after a stopped start', function()
     setup('prettierd')
-    assert.equals(node, start('prettierd')[1])
-    finish('prettierd', { message = 'timeout' })
-    assert.same({ launcher, file }, start('prettierd'))
-    finish('prettierd', { message = 'timeout' })
-    assert.equals(node, start('prettierd')[1])
-    finish('prettierd')
-    assert.equals(node, start('prettierd')[1])
+    local stopped = { code = 1, stdout = '', stderr = '' }
+    local direct, through_launcher = { { node, script } }, { { launcher, file } }
+    assert.same(direct, format({ 'prettierd' }, stopped))
+    assert.same(through_launcher, format({ 'prettierd' }, stopped))
+    assert.same(direct, format({ 'prettierd' }, stopped))
+    assert.same(through_launcher, format({ 'prettierd' }))
+    assert.same(direct, format({ 'prettierd' }))
+  end)
+
+  it('stays direct after a syntax error in the file', function()
+    setup('prettierd')
+    local failed = { code = 1, stdout = '', stderr = 'SyntaxError: unexpected token' }
+    for _ = 1, 2 do
+      assert.same({ { node, script } }, format({ 'prettierd' }, failed))
+    end
   end)
 
   it('keeps the launcher when a project changes the arguments', function()
