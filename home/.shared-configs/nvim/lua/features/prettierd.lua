@@ -31,10 +31,13 @@ local function warm_up(bufnr)
     return
   end
 
-  vim.b[bufnr].prettierd_checked = true
   local info = require('conform').get_formatter_info('prettierd', bufnr)
+  if not info.available then
+    return -- Mason may still be installing it.
+  end
+  vim.b[bufnr].prettierd_checked = true
   local cwd = info.cwd or vim.fn.getcwd()
-  if not info.available or started[cwd] then
+  if started[cwd] then
     return
   end
   started[cwd] = true

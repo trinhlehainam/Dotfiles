@@ -72,10 +72,13 @@ describe('prettierd warm-up', function()
     assert.same({}, runs)
   end)
 
-  it('starts nothing when prettierd is not installed', function()
+  it('waits until prettierd is installed', function()
     conform.formatters.prettierd = { command = 'missing-prettierd' }
     edit('one/a.ts')
     insert()
     assert.same({}, runs)
+    conform.formatters.prettierd = { command = vim.v.progpath }
+    insert()
+    assert.equals(1, #runs)
   end)
 end)
