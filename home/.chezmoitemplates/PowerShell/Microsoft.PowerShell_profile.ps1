@@ -32,7 +32,7 @@ if ($env:PSModulePath -split [IO.Path]::PathSeparator | Where-Object { $_ -and (
 		if ($psFzfKeys.ContainsKey('Alt+a')) { $options.PSReadlineChordReverseHistoryArgs = 'Alt+a' }
 
 		$notice = ''
-		if (-not (Get-Module PSFzf))
+		if (-not [Console]::IsOutputRedirected -and -not (Get-Module PSFzf))
 		{
 			# Keep to the current row: wrapping could scroll the screen under PSReadLine.
 			$left, $top = [Console]::CursorLeft, [Console]::CursorTop
