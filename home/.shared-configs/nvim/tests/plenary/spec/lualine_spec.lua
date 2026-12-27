@@ -4,6 +4,7 @@ describe('lualine diff counts', function()
   before_each(function()
     original = package.loaded.lualine
     package.loaded.lualine = {
+      refresh = function() end,
       setup = function(opts)
         options = opts
       end,
@@ -14,6 +15,7 @@ describe('lualine diff counts', function()
   end)
 
   after_each(function()
+    vim.api.nvim_del_augroup_by_name('dotfiles-statusline-diff')
     package.loaded.lualine = original
     for _, buf in pairs({ bufnr, other }) do
       vim.api.nvim_buf_delete(buf, { force = true })
@@ -41,6 +43,78 @@ describe('lualine diff counts', function()
   it('are empty where gitsigns knows only the branch', function()
     vim.b[bufnr].gitsigns_status_dict = { head = 'main', root = '/repo', gitdir = '/repo/.git' }
     assert.same({}, counts())
+  end)
+
+  describe('for files over the gitsigns limit', function()
+    local module = 'lualine.components.branch.git_branch'
+    local system, branch, jobs, dir
+
+    before_each(function()
+      dir = vim.fn.tempname()
+      vim.fn.mkdir(dir, 'p')
+      vim.fn.writefile({ 'index' }, dir .. '/index')
+      branch = package.loaded[module]
+      package.loaded[module] = {
+        find_git_dir = function()
+          return dir
+        end,
+      }
+      system, jobs = vim.system, {}
+      vim.system = function(cmd, opts, done)
+        table.insert(jobs, { cmd = cmd, stdout = opts.stdout, done = done })
+      end
+      vim.api.nvim_buf_set_name(bufnr, dir .. '/dump [1].sql')
+      vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.fn['repeat']({ 'row' }, 40001))
+      vim.api.nvim_exec_autocmds('BufReadPost', { buffer = bufnr })
+    end)
+
+    after_each(function()
+      vim.system, package.loaded[module] = system, branch
+      vim.fn.delete(dir, 'rf')
+    end)
+
+    it('cache saved counts across switches and invalidate them on staging', function()
+      assert.equals(1, #jobs)
+      local job = jobs[1]
+      assert.equals('dump [1].sql', job.cmd[#job.cmd])
+      assert.is_true(vim.tbl_contains(job.cmd, '--literal-pathspecs'))
+      job.stdout(nil, 'diff --git a b\n@@ -2 +')
+      job.stdout(nil, '2,3 @@\n-a\n+b\n+c\n+d\n@@ -10,1 +11,0 @@\n-old\n')
+      job.done({ code = 0 })
+      assert.is_true(vim.wait(1000, function()
+        return counts() ~= nil
+      end))
+      assert.same({ added = 2, modified = 1, removed = 1 }, counts())
+      other = vim.api.nvim_create_buf(true, false)
+      vim.api.nvim_set_current_buf(other)
+      assert.is_nil(counts())
+      vim.api.nvim_set_current_buf(bufnr)
+      assert.equals(1, #jobs)
+      vim.fn.writefile({ 'changed index' }, dir .. '/index')
+      vim.api.nvim_exec_autocmds('FocusGained', {})
+      assert.equals(2, #jobs)
+      assert.is_nil(counts())
+      jobs[2].done({ code = 0 })
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+      assert.equals(2, #jobs)
+    end)
+
+    it('ignore a slow diff after another write', function()
+      vim.api.nvim_exec_autocmds('BufWritePost', { buffer = bufnr })
+      assert.equals(2, #jobs)
+      jobs[2].stdout(nil, 'patch\n@@ -0,0 +1,5 @@\n+new\n')
+      jobs[2].done({ code = 0 })
+      jobs[1].stdout(nil, 'patch\n@@ -0,0 +1 @@\n+old\n')
+      jobs[1].done({ code = 0 })
+      local drained = false
+      vim.schedule(function()
+        drained = true
+      end)
+      assert.is_true(vim.wait(1000, function()
+        return drained
+      end))
+      assert.same({ added = 5, modified = 0, removed = 0 }, counts())
+    end)
   end)
 
   it('stay beside the branch and the diagnostics', function()
