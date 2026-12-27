@@ -54,10 +54,14 @@ A cached diff takes text from the commit, even when the working file is open els
 
 An ASCII hunk keeps the index encoding even if the result now looks identical to the other pane. `:%diffget` only copies differences. If the last difference is an ASCII line, the command leaves the Japanese lines alone. A complete replacement can take the source encoding, including when it moves existing lines. Diffview requires a full text match before converting between UTF-8 and CP932.
 
-Undo and redo keep the original source of a hunk across comparison switches. Returning to an earlier staged version also restores its encoding, even after writing a deletion of the last Japanese line. Undoing a hunk and copying the same text from the other pane starts a new change. If the source was reloaded or Diffview cannot tell which pane supplied a later edit, undo the pending changes, check the sources and copy the intended text again.
+While the index buffer stays open, undo and redo keep each hunk's source across comparison switches. Returning to a previously staged version restores its encoding, even if the last write removed all Japanese text. Copying the same text again after undo starts a new change.
+
+Staging the last working hunk can close the index buffer. Let the file panel refresh before editing again. To restore a deleted line, open the staged entry, copy the hunk from the commit pane and write the index pane.
+
+If the source was reloaded or Diffview cannot tell which pane supplied a later edit, undo the pending changes, check the sources and copy the intended text again.
 
 If new hunks need different encodings, undo the last transfer to stage the first one. A second write can still fail if it would convert part of the file. To stage both, combine the intended text in the working file, save it in one encoding, review the full diff and stage the file from the file panel.
 
 If the edited text again matches the index, the index keeps its original encoding. To change only the encoding, BOM or final newline, review the working file and stage the whole file from the file panel. Also use the panel for mixed line endings, unsafe conversions and empty files shown as read-only placeholders.
 
-A rejected hunk write leaves the index unchanged. Check the result with `git diff --cached -- <path>`.
+The encoding checks run before Git changes the index. If Diffview reports a buffer error during a refresh, the write may already have succeeded. Before retrying, check `git diff --cached -- <path>`.
