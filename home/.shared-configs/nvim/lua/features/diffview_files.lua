@@ -42,8 +42,8 @@ end
 ---@field toplevel string
 ---@field git string[] Includes the adapter's options for :DiffviewOpen -C
 ---@field encoding 'ascii'|'utf-8'|'cp932' Encoding of the last successfully staged blob
----@field working? integer
----@field tick? integer
+---@field explicit_cp932? boolean The user selected CP932 for this pane
+---@field source? integer
 ---@field fenc? string
 ---@field base? integer Read-only commit pane opposite a staged change
 
@@ -66,6 +66,20 @@ local function working_buffer(file)
   end
 end
 
+-- A cached diff restores from the commit, even if the working copy happens
+-- to be open in another window with a different encoding.
+local function source_buffer(file)
+  if file.base then
+    if api.nvim_buf_is_loaded(file.base) then
+      local encoding = vim.b[file.base].diffview_decoded
+      return file.base, encoding == 'utf-8-bom' and 'utf-8' or encoding
+    end
+    return
+  end
+  local working = working_buffer(file)
+  return working, working and vim.bo[working].fileencoding
+end
+
 -- Binary stdout is essential here. text=true translates CRLF before we see it.
 local function git(file, ...)
   local command = vim.list_extend(vim.deepcopy(file.git), { '--literal-pathspecs', ... })
@@ -82,44 +96,18 @@ local function git_converts(file)
   return value ~= 'unspecified' and value ~= 'unset'
 end
 
-local function non_ascii_lines(bufnr)
-  local lines = {}
-  for _, line in ipairs(api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
-    if not is_ascii(line) then
-      lines[line] = true
-    end
-  end
-  return lines
-end
-
--- The working pane may open after the index. Prefer CP932 only if its reading
--- of an unchanged non-ASCII line agrees with that pane and UTF-8 does not.
-local function matching_cp932(bufnr, working)
-  local raw = buffer_text(bufnr)
-  local decoded, exact = decode_cp932(raw)
-  if not exact then
-    return
-  end
-  local lines = non_ascii_lines(working)
-  local function matches(text)
-    for line in text:gmatch('[^\n]+') do
-      if lines[line] then
-        return true
-      end
-    end
-  end
-  if matches(decoded) and not matches(raw) then
-    return decoded
-  end
-end
-
--- A cached diff can restore one of several deleted hunks. Only infer the
--- commit's encoding when it accounts for every non-ASCII line being staged.
-local function restored_from(base, staged)
-  local lines = non_ascii_lines(base)
+-- ASCII edits and deletions need no conversion. Match each remaining
+-- non-ASCII line once, in order, so a new duplicate still counts as an edit.
+local function keeps_non_ascii(source, staged)
+  local next_line = source:gmatch('[^\n]+')
   for line in staged:gmatch('[^\n]+') do
-    if not is_ascii(line) and not lines[line] then
-      return false
+    if not is_ascii(line) then
+      repeat
+        local original = next_line()
+        if not original then
+          return false
+        end
+      until original == line
     end
   end
   return true
@@ -135,26 +123,97 @@ local function reset_index(bufnr, last, lines)
   bo.modified = false
 end
 
-local function check_conversion(bufnr, file, encoding, working_text)
-  local staged = buffer_text(bufnr)
-  -- Converting unchanged lines would stage edits outside the selected hunks.
-  if file.encoding ~= 'ascii' and file.encoding ~= encoding and staged ~= working_text then
-    error('Diffview cannot convert a partial change. Stage the whole file from the file panel.', 0)
+local function set_reference(bufnr, text, exact)
+  local bo = vim.bo[bufnr]
+  local modifiable = bo.modifiable
+  bo.modifiable = true
+  api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(text, '\n', { plain = true }))
+  bo.modified = false
+  bo.modifiable = modifiable and exact
+  bo.readonly = bo.readonly or not exact
+end
+
+local function read_cp932(bufnr)
+  local decoded, exact = decode_cp932(buffer_text(bufnr))
+  if not exact then
+    error('Diffview cannot read these bytes losslessly as CP932.', 0)
   end
+  return decoded
+end
+
+-- :diffget copies characters. Read the same bytes alike, including when a
+-- cached view attaches a commit to an index buffer that is already open.
+local function select_commit_cp932(base)
+  local encoding = api.nvim_buf_is_loaded(base) and vim.b[base].diffview_decoded
+  if encoding == 'utf-8' and not vim.bo[base].modified then
+    set_reference(base, read_cp932(base), true)
+    vim.b[base].diffview_decoded = 'cp932'
+  elseif encoding ~= 'ascii' and encoding ~= 'cp932' then
+    error('Diffview cannot reinterpret the commit pane as CP932.', 0)
+  end
+end
+
+local function try_selection(action, bufnr)
+  local ok, err = pcall(action, bufnr)
+  if not ok then
+    vim.notify(tostring(err), vim.log.levels.WARN)
+  end
+end
+
+-- C2 A2 can mean ¢ or ﾂ｢. Even identical working bytes cannot settle which
+-- text the index represents. Reinterpret the clean pane only on request.
+local function select_cp932(bufnr)
+  local file = vim.b[bufnr].diffview_index
+  local bo = vim.bo[bufnr]
+  if bo.modified then
+    error('Diffview cannot reinterpret an edited index pane. Undo the edits first.', 0)
+  end
+  if bo.bomb or git_converts(file) then
+    error('Diffview cannot override a UTF-8 BOM or Git working-tree-encoding.', 0)
+  end
+  local decoded = file.encoding == 'utf-8' and read_cp932(bufnr)
+  -- Validate both panes before changing either one.
+  if file.base then
+    select_commit_cp932(file.base)
+  end
+  if decoded then
+    reset_index(bufnr, -1, vim.split(decoded, '\n', { plain = true }))
+  end
+  file.encoding = 'cp932'
+  file.explicit_cp932 = true
+  bo.fileencoding = file.encoding
+  vim.b[bufnr].diffview_index = file
+end
+
+local function index_text(file)
+  local bytes = git(file, 'cat-file', 'blob', ':0:' .. file.path)
+  local text = bytes:gsub('^' .. BOM, ''):gsub('\r\n', '\n')
+  if file.encoding == 'cp932' then
+    text = decode_cp932(text)
+  end
+  return text
+end
+
+local function check_conversion(bufnr, file, encoding, source_text)
+  local staged = buffer_text(bufnr)
   if is_ascii(staged) then
     return 'ascii'
   end
-  -- An ASCII-only index has no encoding clue of its own.
-  local base = file.base
-  if
-    file.encoding == 'ascii'
-    and base
-    and api.nvim_buf_is_loaded(base)
-    and vim.b[base].diffview_decoded == 'cp932'
-    and restored_from(base, staged)
-    and not git_converts(file)
-  then
-    encoding = 'cp932'
+  -- Converting unchanged lines would stage edits outside the selected hunks.
+  if file.encoding ~= 'ascii' and file.encoding ~= encoding and staged ~= source_text then
+    if keeps_non_ascii(index_text(file), staged) then
+      return file.encoding
+    end
+    local message = 'Diffview cannot convert a partial change.'
+    local base = file.base and vim.b[file.base].diffview_decoded
+    if
+      not vim.bo[bufnr].bomb
+      and base ~= 'utf-8-bom'
+      and (file.encoding == 'utf-8' or base == 'utf-8')
+    then
+      message = message .. ' If both sides are CP932, undo pane edits and run :DiffviewIndexCP932.'
+    end
+    error(message .. ' For a full conversion, stage the whole file from the file panel.', 0)
   end
   if encoding == 'cp932' then
     local encoded = vim.iconv(staged, 'utf-8', 'cp932')
@@ -165,60 +224,57 @@ local function check_conversion(bufnr, file, encoding, working_text)
   return encoding
 end
 
--- Recheck before every write. The working text, encoding or Git attributes
--- may have changed since the last display.
+-- A clean, non-ASCII index already has an encoding. Consult the other pane
+-- only for an ASCII index or when validating an actual edit.
 local function set_encoding(bufnr, file, writing)
-  local working = working_buffer(file)
-  local fenc = working and vim.bo[working].fileencoding
-  local tick = working and api.nvim_buf_get_changedtick(working)
-  if
-    not writing
-    and file.working == (working or -1)
-    and file.fenc == fenc
-    and file.tick == tick
-  then
-    return
-  end
-  local cp932 = file.encoding == 'cp932'
-  local text
-  if is_sjis(fenc) then
-    cp932 = not git_converts(file)
-    if cp932 and not writing and file.encoding == 'utf-8' and not vim.bo[bufnr].bomb then
-      local decoded = matching_cp932(bufnr, working)
-      if decoded then
-        reset_index(bufnr, -1, vim.split(decoded, '\n', { plain = true }))
-        file.encoding = 'cp932'
-      end
-    end
-  elseif cp932 and (fenc == 'utf-8' or fenc == '') then
-    text = buffer_text(working)
-    cp932 = is_ascii(text)
-  end
-  local encoding = cp932 and 'cp932' or 'utf-8'
+  local bo = vim.bo[bufnr]
+  local edited = writing and bo.modified
   local saved = file.encoding
-  if writing then
-    if vim.bo[bufnr].modified then
-      if file.encoding ~= 'ascii' and file.encoding ~= encoding then
-        text = text or buffer_text(working)
+  local encoding = file.explicit_cp932 and 'cp932' or saved
+  if encoding == 'ascii' or edited then
+    local source, fenc = source_buffer(file)
+    -- Git attributes can change while the diff is open. Recheck on write.
+    if not writing and file.source == (source or -1) and file.fenc == fenc then
+      return
+    end
+    file.source, file.fenc = source or -1, fenc
+    local cp932 = saved == 'cp932'
+    local text
+    if file.explicit_cp932 then
+      if file.base and fenc ~= 'ascii' and fenc ~= 'cp932' then
+        error('Diffview cannot use this commit as CP932. Reopen the diff before staging.', 0)
+      end
+      if git_converts(file) then
+        error('Git working-tree-encoding changed. Reopen the diff before staging.', 0)
+      end
+      cp932 = true
+    elseif is_sjis(fenc) then
+      cp932 = not git_converts(file)
+    elseif cp932 and (fenc == 'utf-8' or fenc == '') then
+      text = buffer_text(source)
+      cp932 = is_ascii(text)
+    end
+    encoding = cp932 and 'cp932' or 'utf-8'
+    if edited then
+      if saved ~= 'ascii' and saved ~= encoding then
+        text = text or buffer_text(source)
       end
       saved = check_conversion(bufnr, file, encoding, text)
       if saved ~= 'ascii' then
         encoding = saved
       end
-    elseif file.encoding ~= 'ascii' then
-      -- An explicit :write with no edits must leave the original bytes alone.
-      encoding = file.encoding
     end
   end
   -- Neovim omits the BOM when writing CP932, even for an ASCII-only payload.
-  if vim.bo[bufnr].bomb then
+  if bo.bomb then
     if writing and saved == 'cp932' then
       error('Diffview cannot remove the UTF-8 BOM. Stage the whole file from the file panel.', 0)
     end
     encoding = 'utf-8'
   end
-  vim.bo[bufnr].fileencoding = encoding
-  file.working, file.fenc, file.tick = working or -1, fenc, tick
+  if bo.fileencoding ~= encoding then
+    bo.fileencoding = encoding
+  end
   vim.b[bufnr].diffview_index = file
   return saved
 end
@@ -254,6 +310,9 @@ local function load_index(bufnr, file)
   end
   assert(exact, 'Diffview cannot round-trip the original CP932 bytes. Staging is disabled.')
   set_encoding(bufnr, file, false)
+  api.nvim_buf_create_user_command(bufnr, 'DiffviewIndexCP932', function()
+    try_selection(select_cp932, bufnr)
+  end, { desc = 'Read ambiguous index bytes as CP932 before staging hunks' })
 end
 
 -- Diffview-plus 0.40 hashes a temporary file and then looks up and writes
@@ -306,15 +365,26 @@ local function guard_write(adapter)
 end
 
 local function prepare_index(bufnr, ctx, view)
+  local file = vim.b[bufnr].diffview_index
+  local modified = vim.bo[bufnr].modified
+  -- A pending edit keeps its original source. An explicit CP932 choice
+  -- also applies to new commit panes, without reloading the edited index.
+  if modified and not (file and file.explicit_cp932) then
+    return
+  end
   local adapter = assert(view and view.adapter, 'Diffview Git adapter unavailable')
   local base = ctx.symbol == 'b' and vim.tbl_get(view, 'cur_layout', 'a', 'file', 'bufnr') or nil
-  local file = vim.b[bufnr].diffview_index
   if file then
     if file.base ~= base then
       file.base = base
       vim.b[bufnr].diffview_index = file
+      if file.explicit_cp932 and base then
+        try_selection(select_commit_cp932, base)
+      end
     end
-    set_encoding(bufnr, file, false)
+    if not modified then
+      set_encoding(bufnr, file, false)
+    end
     return
   end
   guard_write(adapter)
@@ -333,7 +403,7 @@ end
 ---@param main? integer
 function M.prepare(bufnr, ctx, view, main)
   local bo = vim.bo[bufnr]
-  if bo.modified or bo.buftype == '' then
+  if bo.buftype == '' then
     return
   end
   if bo.buftype == 'acwrite' then
@@ -355,12 +425,13 @@ function M.prepare(bufnr, ctx, view, main)
   end
 
   -- Commit and merge panes are read-only. Never reinterpret a working buffer.
-  if vim.b[bufnr].diffview_decoded then
+  if bo.modified or vim.b[bufnr].diffview_decoded then
     return
   end
-  vim.b[bufnr].diffview_decoded = true
   local encoding, text, exact = decode(buffer_text(bufnr))
+  vim.b[bufnr].diffview_decoded = exact and encoding or 'unknown'
   if encoding == 'utf-8' and vim.startswith(text, BOM) then
+    vim.b[bufnr].diffview_decoded = 'utf-8-bom'
     -- :diffget copies text. The index pane writes its own BOM. In a merge
     -- that conflicts on line one, Git puts the BOM inside the conflict
     -- markers, so the working buffer needs the mark from the selected side.
@@ -375,15 +446,7 @@ function M.prepare(bufnr, ctx, view, main)
   elseif encoding ~= 'cp932' or not (exact or (main and is_sjis(vim.bo[main].fileencoding))) then
     return
   end
-  local modifiable = bo.modifiable
-  bo.modifiable = true
-  api.nvim_buf_set_lines(bufnr, 0, -1, false, vim.split(text, '\n', { plain = true }))
-  bo.modified = false
-  bo.modifiable = modifiable and exact
-  bo.readonly = bo.readonly or not exact
-  if exact then
-    vim.b[bufnr].diffview_decoded = encoding
-  end
+  set_reference(bufnr, text, exact)
 end
 
 return M

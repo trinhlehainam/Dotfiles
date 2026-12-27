@@ -21,8 +21,7 @@ describe('Diffview index writes', function()
     require('diffview').setup({})
     repo = vim.fn.tempname()
     vim.fn.mkdir(repo)
-    git('init', '-q')
-    git('config', 'core.autocrlf', 'false')
+    git('init', '-q', '--template=')
     local err
     err, adapter = require('diffview.vcs.adapters.git').GitAdapter.create(repo, {})
     assert.is_nil(err)
@@ -48,7 +47,7 @@ describe('Diffview index writes', function()
     vim.o.runtimepath = original_rtp
   end)
 
-  local function load_index(bytes, lines, commit_lines)
+  local function prepare_index(commit_lines)
     if commit_lines then
       base = api.nvim_create_buf(false, true)
       api.nvim_buf_set_lines(base, 0, -1, false, commit_lines)
@@ -56,17 +55,22 @@ describe('Diffview index writes', function()
       vim.bo[base].modifiable = false
       require('features.diffview_files').prepare(base)
     end
+    local view = { adapter = adapter, cur_layout = { a = { file = { bufnr = base } } } }
+    local ctx = { path = path, toplevel = repo, symbol = base and 'b' or 'a' }
+    require('features.diffview_files').prepare(index, ctx, view)
+  end
+
+  local function load_index(bytes, lines, commit_lines)
     api.nvim_buf_set_name(working, repo .. '/' .. path)
     api.nvim_buf_set_name(index, 'diffview://repo/:0:/' .. path)
     local file = assert(io.open(repo .. '/' .. path, 'wb'))
     file:write(bytes)
     file:close()
-    git('--literal-pathspecs', 'add', '--', path)
+    -- Preserve the fixture bytes independently of the writer's Git settings.
+    git('-c', 'core.autocrlf=false', '--literal-pathspecs', 'add', '--', path)
     api.nvim_buf_set_lines(index, 0, -1, false, lines)
     vim.bo[index].modified = false
-    local view = { adapter = adapter, cur_layout = { a = { file = { bufnr = base } } } }
-    local ctx = { path = path, toplevel = repo, symbol = base and 'b' or 'a' }
-    require('features.diffview_files').prepare(index, ctx, view)
+    prepare_index(commit_lines)
   end
 
   local function stage(lines)
@@ -122,13 +126,61 @@ describe('Diffview index writes', function()
     assert.equals(bom .. 'old\nunchanged\n', stage({ first, 'unchanged' }))
   end)
 
-  it('stages just one CP932 hunk when unchanged bytes are also valid UTF-8', function()
+  local function select_cp932()
+    api.nvim_buf_call(index, function()
+      vim.cmd('DiffviewIndexCP932')
+    end)
+  end
+
+  local function expect_refusal(pattern, action)
+    local notify, warning = vim.notify
+    vim.notify = function(message)
+      warning = message
+    end
+    local ok, err = pcall(action or select_cp932)
+    vim.notify = notify
+    assert.is_true(ok, err)
+    assert.matches(pattern, warning)
+  end
+
+  it('does not let matching working text reinterpret a staged UTF-8 line', function()
+    local first = 'Currency: ¢'
+    local original = first .. '\nold\n'
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'Currency: ﾂ｢', '追加' })
+    load_index(original, { first, 'old' })
+    -- Transfer only the second line, leaving the displayed currency line alone.
+    local shown = api.nvim_buf_get_lines(index, 0, 1, false)[1]
+    local ok, err = pcall(stage, { shown, '追加' })
+    assert.is_false(ok)
+    assert.matches('DiffviewIndexCP932', err)
+    assert.equals(first, shown)
+    assert.equals(original, git('show', ':' .. path))
+    assert.is_true(vim.bo[index].modified)
+    expect_refusal('edited')
+    assert.same({ first, '追加' }, api.nvim_buf_get_lines(index, 0, -1, false))
+  end)
+
+  it('keeps the staged encoding for an ASCII edit beside ambiguous bytes', function()
+    local first = 'Currency: ¢'
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'Currency: ﾂ｢', 'edit', '追加' })
+    load_index(first .. '\nold\nkeep\n', { first, 'old', 'keep' })
+    assert.equals(first .. '\nedit\nkeep\n', stage({ first, 'edit', 'keep' }))
+    assert.equals('utf-8', vim.bo[index].fileencoding)
+  end)
+
+  it('stages just one hunk after explicitly reading ambiguous bytes as CP932', function()
     -- C2 A2 represents two half-width characters in CP932 and a cent sign in UTF-8.
     local bytes = '\194\162'
     local halfwidth = vim.iconv(bytes, 'cp932', 'utf-8')
     vim.bo[working].fileencoding = 'cp932'
     api.nvim_buf_set_lines(working, 0, -1, false, { halfwidth, '追加', 'later' })
     load_index(bytes .. '\nold\nkeep\n', { bytes, 'old', 'keep' })
+    assert.equals('utf-8', vim.bo[index].fileencoding)
+    select_cp932()
+    assert.is_false(vim.bo[index].modified)
+    assert.equals('cp932', vim.bo[index].fileencoding)
     assert.equals(halfwidth, api.nvim_buf_get_lines(index, 0, 1, false)[1])
     assert.equals(bytes .. '\nold\nkeep\n', stage())
     assert.equals(
@@ -137,16 +189,120 @@ describe('Diffview index writes', function()
     )
   end)
 
-  it('recognizes ambiguous CP932 when the working pane opens after the index', function()
+  it('keeps an explicit choice when the working pane opens after the index', function()
     local bytes = '\194\162'
     local halfwidth = vim.iconv(bytes, 'cp932', 'utf-8')
     load_index(bytes .. '\nold\nkeep\n', { bytes, 'old', 'keep' })
+    select_cp932()
     vim.bo[working].fileencoding = 'cp932'
     api.nvim_buf_set_lines(working, 0, -1, false, { halfwidth, 'edit', 'later' })
     local ctx = { path = path, toplevel = repo, symbol = 'a' }
     require('features.diffview_files').prepare(index, ctx, { adapter = adapter })
     assert.equals(halfwidth, api.nvim_buf_get_lines(index, 0, 1, false)[1])
     assert.equals(bytes .. '\nedit\nkeep\n', stage({ halfwidth, 'edit', 'keep' }))
+  end)
+
+  it('does not allow a CP932 override on a UTF-8 BOM', function()
+    local first = '\239\187\191¢'
+    vim.bo[working].fileencoding = 'cp932'
+    load_index(first .. '\n', { first })
+    expect_refusal('UTF%-8')
+    assert.equals(first .. '\n', stage())
+  end)
+
+  it('restores the original bytes from a commit read in the same encoding as the index', function()
+    -- The UTF-8 bytes for 日本 also form the CP932 string 譌･譛ｬ.
+    local first = '日本'
+    -- The working file can be open in another window with the default reading.
+    vim.bo[working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(working, 0, -1, false, { '¢', 'new' })
+    load_index('¢\nnew\n', { '¢', 'new' }, { first, 'old' })
+    select_cp932()
+    local restored = api.nvim_buf_get_lines(base, 0, 1, false)[1]
+    assert.equals(vim.iconv(first, 'cp932', 'utf-8'), restored)
+    assert.is_false(vim.bo[base].modifiable)
+    assert.equals(first .. '\nnew\n', stage({ restored, 'new' }))
+  end)
+
+  it('uses the same CP932 reading when a cached comparison reuses the index pane', function()
+    local original = '日本\nold\nkept\n'
+    load_index(original, { '日本', 'old', 'kept' })
+    select_cp932()
+    prepare_index({ '日本', 'old', 'keep' })
+    local first = api.nvim_buf_get_lines(base, 0, 1, false)[1]
+    assert.equals(vim.iconv('日本', 'cp932', 'utf-8'), first)
+    assert.equals(first, api.nvim_buf_get_lines(index, 0, 1, false)[1])
+    assert.equals(original, stage({ first, 'old', 'kept' }))
+  end)
+
+  it('preserves pending edits when the commit pane opens after CP932 selection', function()
+    load_index('日本\nold\n', { '日本', 'old' })
+    select_cp932()
+    api.nvim_buf_set_lines(index, 1, 2, false, { 'edit' })
+    prepare_index({ '日本', 'previous' })
+    local first = api.nvim_buf_get_lines(base, 0, 1, false)[1]
+    assert.equals(vim.iconv('日本', 'cp932', 'utf-8'), first)
+    assert.same({ first, 'edit' }, api.nvim_buf_get_lines(index, 0, -1, false))
+    assert.is_true(vim.bo[index].modified)
+    assert.equals('日本\nedit\n', stage())
+  end)
+
+  it('blocks a transfer if the newly attached commit cannot be read as CP932', function()
+    local original = '¢\nold\n'
+    load_index(original, { '¢', 'old' })
+    select_cp932()
+    expect_refusal('losslessly', function()
+      prepare_index({ 'あ', 'previous' })
+    end)
+    assert.same({ 'あ', 'previous' }, api.nvim_buf_get_lines(base, 0, -1, false))
+    local ok, err = pcall(stage, { 'あ', 'old' })
+    assert.is_false(ok)
+    assert.matches('commit', err)
+    assert.equals(original, git('show', ':' .. path))
+    assert.is_true(vim.bo[index].modified)
+  end)
+
+  it('refuses a partial change from a differently encoded commit', function()
+    local bytes = vim.iconv('日本語', 'utf-8', 'cp932')
+    load_index(bytes .. '\nnew\n', { bytes, 'new' }, { '日本', 'old' })
+    local ok, err = pcall(stage, { '日本', 'new' })
+    assert.is_false(ok)
+    assert.matches('DiffviewIndexCP932', err)
+    assert.equals(bytes .. '\nnew\n', git('show', ':' .. path))
+  end)
+
+  it('can explicitly read an ambiguous commit when the index is already CP932', function()
+    local bytes = vim.iconv('日本語', 'utf-8', 'cp932')
+    load_index(bytes .. '\nnew\n', { bytes, 'new' }, { '日本', 'old' })
+    select_cp932()
+    local restored = api.nvim_buf_get_lines(base, 0, 1, false)[1]
+    assert.equals('日本\nnew\n', stage({ restored, 'new' }))
+  end)
+
+  it('uses the commit reading for a cached restore with a CP932 working file', function()
+    vim.bo[working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(working, 0, -1, false, { 'あと' })
+    load_index('rest\n', { 'rest' }, { '日本', 'rest' })
+    assert.equals('日本\nrest\n', stage({ '日本', 'rest' }))
+  end)
+
+  it('rechecks Git conversion before writing an explicitly selected CP932 pane', function()
+    load_index('¢\nold\n', { '¢', 'old' })
+    select_cp932()
+    vim.fn.writefile({ '*.txt working-tree-encoding=CP932' }, repo .. '/.gitattributes')
+    local ok, err = pcall(stage, { 'ﾂ｢', '追加' })
+    assert.is_false(ok)
+    assert.matches('working%-tree%-encoding', err)
+    assert.equals('¢\nold\n', git('show', ':' .. path))
+    assert.is_true(vim.bo[index].modified)
+  end)
+
+  it('leaves both panes unchanged when the commit cannot be read as CP932', function()
+    load_index('¢\n', { '¢' }, { 'あ' })
+    expect_refusal('losslessly')
+    assert.same({ 'あ' }, api.nvim_buf_get_lines(base, 0, -1, false))
+    assert.same({ '¢' }, api.nvim_buf_get_lines(index, 0, -1, false))
+    assert.equals('¢\n', stage())
   end)
 
   it('respects Git working-tree-encoding even if the CP932 reading also matches', function()
@@ -157,6 +313,7 @@ describe('Diffview index writes', function()
     api.nvim_buf_set_lines(working, 0, -1, false, { vim.iconv(bytes, 'cp932', 'utf-8'), '追加' })
     local ctx = { path = path, toplevel = repo, symbol = 'a' }
     require('features.diffview_files').prepare(index, ctx, { adapter = adapter })
+    expect_refusal('working%-tree%-encoding')
     assert.equals(bytes, api.nvim_buf_get_lines(index, 0, 1, false)[1])
     assert.equals(bytes .. '\n追加\n', stage({ bytes, '追加' }))
   end)

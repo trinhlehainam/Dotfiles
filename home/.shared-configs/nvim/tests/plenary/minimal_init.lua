@@ -95,13 +95,16 @@ vim.api.nvim_create_user_command('DotfilesTest', function(opts)
     'cquit 1',
   }
   local failed = false
-  -- Each index-write case starts several Git processes. Together they take
-  -- over 90 seconds on native Windows, even when every write succeeds.
-  local slow_spec = vim.fn.has('win32') == 1 and 'diffview_write_spec.lua' or nil
+  -- These specs repeatedly launch Git in disposable repositories.
+  local timeouts = {}
+  if vim.fn.has('win32') == 1 then
+    timeouts['diffview_write_spec.lua'] = 180000
+    timeouts['git_diffview_codelens_spec.lua'] = 90000
+  end
   for _, path in ipairs(paths) do
     io.stdout:write('Scheduling: ', path, '\n')
     io.stdout:flush()
-    local timeout = vim.fs.basename(path) == slow_spec and 180000 or 50000
+    local timeout = timeouts[vim.fs.basename(path)] or 50000
     local result = vim.system(command, { env = { SPEC = path } }):wait(timeout)
     io.stdout:write(result.stdout)
     io.stdout:flush()

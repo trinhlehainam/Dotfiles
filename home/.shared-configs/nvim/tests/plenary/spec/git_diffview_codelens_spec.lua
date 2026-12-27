@@ -127,7 +127,7 @@ describe('plugins.git Diffview hooks', function()
     vim.fn.mkdir(dir)
     local repo = vim.fs.normalize(assert(vim.uv.fs_realpath(dir)))
     repos[#repos + 1] = repo
-    git(repo, 'init', '-q')
+    git(repo, 'init', '-q', '--template=')
     return repo
   end
 

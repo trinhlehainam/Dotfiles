@@ -40,8 +40,14 @@ For Xdebug, match the port to your server and map its source directory to your l
 
 In a Git diff, writing the index pane stages the edited lines. Neovim preserves the staged file's LF or CRLF endings, final newline and UTF-8 byte order mark (BOM). Restoring the first hunk from a commit copies only the text, so the index keeps its own BOM. When a merge conflict includes the first line, accepting a side also takes the BOM inside its conflict markers.
 
-When Git manages `working-tree-encoding`, the index stays UTF-8. Otherwise, a CP932 working file can help identify staged bytes that are also valid UTF-8. Diffview uses CP932 when only that reading matches an unchanged non-ASCII line in the working buffer. If the staged file contains only ASCII, restoring deleted Japanese lines from a CP932 commit also restores their encoding. A change between UTF-8 and CP932 requires the complete working text so a single hunk cannot convert unrelated lines.
+When Git manages `working-tree-encoding`, the index stays UTF-8. Otherwise, Diffview reads staged text as UTF-8 if it is valid in both UTF-8 and CP932 (Windows Shift-JIS). The same bytes can mean `¢` in one encoding and `ﾂ｢` in the other. Matching the working file cannot resolve that ambiguity.
+
+If you know both sides are CP932 but one appears as UTF-8, run `:DiffviewIndexCP932` in the **unedited index pane** before taking hunks. The command refuses a BOM, Git-managed conversion or bytes that cannot round-trip through CP932. Git changes only when you write the index pane.
+
+The choice stays with the open index buffer. A cached diff that shares it reads the commit as CP932 too, even if you open that diff later. This keeps the original bytes when you restore a hunk. If the commit cannot be read as CP932, Diffview warns you and blocks the transfer. Close the views for that file and reopen the diff to return to automatic detection.
+
+Edits to ASCII-only lines and deletions can keep the original encoding. A cached diff uses the commit as its source, even when the working file is open in another window. Converting between UTF-8 and CP932 requires the complete text of the source pane. If a hunk write is refused, your edits remain in the pane. Undo them before switching the reading.
 
 For mixed line endings, an unsafe conversion or an intentional change to the BOM or final newline, review the working file and stage the whole file from the file panel. Use the panel too when Diffview shows a read-only placeholder for an empty file.
 
-A rejected hunk write leaves the index unchanged. Save any edits you want to keep before closing that pane. Check the result with `git diff --cached -- <path>`.
+A rejected hunk write leaves the index unchanged. Check the result with `git diff --cached -- <path>`.
