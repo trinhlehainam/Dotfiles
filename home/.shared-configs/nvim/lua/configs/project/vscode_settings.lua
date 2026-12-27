@@ -15,6 +15,10 @@ local client_root
 ---@type table<integer, { config: vim.lsp.ClientConfig, settings: table? }>
 local started_settings = {}
 
+---Names of servers that get the project settings through start_settings().
+---@type table<string, true>
+local merged_at_start = {}
+
 ---@return table|nil
 local function load_jsonc()
   local ok, jsonc = pcall(require, 'codesettings.json.jsonc')
@@ -91,8 +95,71 @@ function M.root_dir()
   return client_root or project_json.find_root(0)
 end
 
+---@param root string
+---@param name string
+---@param settings table
+---@param lists 'append'|'replace' What happens to a list that both sides have
+---@return table
+local function merge_lsp_settings(root, name, settings, lists)
+  -- Direct callers of vim.lsp.start() can share config tables across clients.
+  -- codesettings merges in place, so give it a private copy of the settings.
+  local config = { settings = vim.deepcopy(settings) }
+  local previous_root = client_root
+  client_root = root
+  local ok, err = pcall(function()
+    require('codesettings')
+      .loader()
+      :root_dir(root)
+      :merge_lists(lists)
+      :with_local_settings(name, config)
+  end)
+  client_root = previous_root
+  if not ok then
+    error(err, 0)
+  end
+  return config.settings
+end
+
+---Resolve settings from the initiating file's directory, up to the repository boundary.
+---A list in the project replaces the server default.
+---@param root string?
+---@param name string
+---@param settings table
+---@return table
+function M.start_settings(root, name, settings)
+  merged_at_start[name] = true
+  local project = root and vim.fs.root(root, { { '.vscode', '.git', '.jj' } })
+  if project and vim.uv.fs_stat(vim.fs.joinpath(project, VSCODE_SETTINGS)) then
+    return merge_lsp_settings(project, name, settings, 'replace')
+  end
+  return settings
+end
+
+-- A repository may configure diagnostics and hints. Only the user can choose the
+-- TypeScript server, Node executable and plugins that run when a buffer opens.
+local function keep_typescript_tools(settings, defaults)
+  local function restore(key, ...)
+    local section = vim.tbl_get(settings, ...)
+    if type(section) == 'table' then
+      local original = vim.tbl_get(defaults, ...) or {}
+      section[key] = original[key]
+    end
+  end
+  restore('autoUseWorkspaceTsdk', 'vtsls')
+  restore('globalTsdk', 'vtsls', 'typescript')
+  restore('globalPlugins', 'vtsls', 'tsserver')
+  restore('tsdk', 'typescript')
+  restore('nodePath', 'typescript', 'tsserver')
+  restore('pluginPaths', 'typescript', 'tsserver')
+end
+
 ---@param client vim.lsp.Client
 function M.apply_lsp_settings(client)
+  -- codesettings appends to lists, so merging again would repeat their entries.
+  if merged_at_start[client.name] then
+    return
+  end
+
   local root = client.root_dir
   local folder = client.workspace_folders and client.workspace_folders[1]
   if not root and folder and vim.startswith(folder.uri, 'file:') then
@@ -102,24 +169,17 @@ function M.apply_lsp_settings(client)
     return
   end
 
-  -- Direct callers of vim.lsp.start() can share config tables across clients.
-  -- codesettings merges in place, so give it a private copy of the settings.
-  local config = { settings = vim.deepcopy(client.config.settings or client.settings) }
-  local previous_root = client_root
-  client_root = root
-  local ok, err = pcall(function()
-    require('codesettings').loader():root_dir(root):with_local_settings(client.name, config)
-  end)
-  client_root = previous_root
-  if not ok then
-    error(err, 0)
+  local defaults = client.config.settings or client.settings
+  local settings = merge_lsp_settings(root, client.name, defaults, 'append')
+  if client.name == 'vtsls' then
+    keep_typescript_tools(settings, defaults)
   end
-  if not vim.deep_equal(client.settings, config.settings) then
+  if not vim.deep_equal(client.settings, settings) then
     -- codesettings integrations merge into client.config.settings and push that
     -- table whenever a buffer attaches, so it must hold the project values too.
     started_settings[client.id] = { config = client.config, settings = client.config.settings }
-    client.config.settings = config.settings
-    client.settings = config.settings
+    client.config.settings = settings
+    client.settings = settings
     client:notify('workspace/didChangeConfiguration', { settings = client.settings })
   end
 end

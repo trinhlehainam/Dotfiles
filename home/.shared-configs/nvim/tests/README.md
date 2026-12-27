@@ -9,13 +9,20 @@ With existing plugin checkouts, run these targets from the Neovim directory.
 - `make test-wezterm` loads the pane and navigation modules under `home/dot_config/wezterm/utils` with a stubbed WezTerm API.
 - `make test-tmux` uses Bash, tmux, `home/dot_bashrc` and `home/dot_tmux.conf` to test reattachment and marker cleanup.
 
-Set a plugin's path when it lives outside the usual lazy.nvim directory, for example `PLENARY_DIR`, `MASON_DIR` or `MASON_DAP_DIR`. Use `SPEC` with `make test` or `make test-nvim` to run one file. Pass `NVIM` on the Make command line to select a Neovim executable for the Plenary checks.
+Set a plugin's path when it lives outside the usual lazy.nvim directory, for example `PLENARY_DIR`, `MASON_DIR`, `CRATES_DIR` or `DIFFVIEW_DIR`. Use `SPEC` with `make test` or `make test-nvim` to run one file. Pass `NVIM` on the Make command line to select a Neovim executable for the Plenary checks.
 
 ```sh
 make test SPEC=tests/plenary/spec/project_detection_spec.lua NVIM=/path/to/nvim
 ```
 
-For real Mason downloads and a parser build, run `make test-tool-install` with Python, Node/npm, a C compiler and the Tree-sitter CLI installed. Set `NVIM_TEST_PLUGIN_DIR` if your local plugin checkouts live outside the standard lazy.nvim data directory.
+For staging changes, run `make test-nvim SPEC=tests/plenary/spec/diffview_write_spec.lua`. It writes through Diffview-plus in disposable Git repositories and compares raw index bytes, including with `core.autocrlf=input` and `true`. The companion `git_diffview_codelens_spec.lua` covers display, undo and buffer selection. It uses a directory junction on Windows and a directory symlink on macOS and Linux.
+
+The Cargo activation spec opens new and existing manifests with lazy.nvim and crates.nvim. The Go launch spec runs through nvim-dap to a test adapter. For a live check, open a Go project, set a breakpoint and start a Delve configuration with `"mode": "auto"`. In a trusted Vue project with a distinct local TypeScript version, verify diagnostics at startup and again after selecting the workspace SDK with `:TypeScriptVersion`.
+
+Two opt-in checks download tools or build parsers in temporary directories. Both need Python 3, a C compiler and the Tree-sitter CLI. Select a different Python executable with `make test-template-parsers PYTHON=/path/to/python`. Set `NVIM_TEST_PLUGIN_DIR` if your plugin checkouts live outside the standard lazy.nvim data directory.
+
+- `make test-tool-install` also needs Node/npm. It installs Pyright, Ruff and the Python parser and checks that the first buffer attaches and reuses its clients. On Windows without Make, run `python tests/run-tool-install.py` with the desired `nvim.exe` on `PATH`.
+- `make test-template-parsers` opens Blade and Razor files and checks the first buffer for host, HTML, PHP, JavaScript and CSS highlights. Run it after updating Neovim or nvim-treesitter. The local [Razor injection query](../queries/razor/injections.scm) keeps nested HTML ranges in order. Remove it when this check passes with the upstream query on both supported builds.
 
 Before and after upgrading Neovim or its plugins, run `make test-plugin-load` with the build under test first on `PATH`. Supply a complete disposable Neovim data directory and its matching `lazy-lock.json`. The data directory is the application directory containing `lazy/`, `site/` and any provisioned tools.
 
@@ -24,7 +31,7 @@ NVIM_TEST_DATA_DIR=/scratch/data/nvim \
   NVIM_TEST_LOCKFILE=/scratch/config/nvim/lazy-lock.json make test-plugin-load
 ```
 
-The check copies the data and lock to a temporary directory. It redirects absolute links into the copy and rejects broken links or links outside the supplied data directory. It starts the full config in a fixture vault, checks that the plugin revisions match the lock, loads the remaining enabled plugins and reports load coverage, skipped conditions and warnings.
+The check copies the data and lock to a temporary directory. It redirects absolute links into the copy and rejects broken links or links outside the supplied data directory. It starts the full config in a fixture vault and checks each plugin revision against the lock. It runs up to four Git checks at once to keep Windows process startup within the 30-second timeout. It then loads the remaining enabled plugins and reports coverage, skipped conditions and warnings.
 
 Source and setup errors and error-level notifications fail the check. It collects callbacks for one second after loading, then reports results before shutdown. Shutdown, later callbacks, interactive UI, normal lazy-load triggers, VS Code and filetype- or project-specific actions need separate checks. Run `make test-ci` separately for the pinned suite.
 
@@ -32,4 +39,8 @@ Source and setup errors and error-level notifications fail the check. It collect
 
 - `barbar.nvim` is pinned to `337ecfadb8bf005050990bf2f624dc4fc828dabd` for its guard around `BufModifiedSet`. Return to a version range once a release tag includes the guard. On 0.13 the spec defers redraws from `OptionSet` for `modified` so a hidden edit keeps the visible buffer highlighted. Running `:BarbarDisable` and then `:BarbarEnable` resets this workaround until the next Neovim start. Remove the delay once upstream handles hidden edits correctly. [Pinned event handling](https://github.com/romgrk/barbar.nvim/blob/337ecfadb8bf005050990bf2f624dc4fc828dabd/lua/barbar/events.lua#L196-L213)
 
-Update the plugin spec's `commit` and its entry in `tests/plugins.lock` together. Run `make test-ci` and `make test-plugin-load` on both builds. [Updating an existing install](../doc/language-tooling.md)
+- Mason 2.3.1 can report a missing link target on Windows when the [staging directory move](https://github.com/mason-org/mason.nvim/blob/v2.3.1/lua/mason-core/installer/context/init.lua) fails and the [filesystem helper](https://github.com/mason-org/mason.nvim/blob/v2.3.1/lua/mason-core/fs.lua) discards the error. The [Windows workaround](../lua/utils/mason_windows.lua) retries the move before linking. After a Mason upgrade, run `make test-nvim SPEC=tests/plenary/spec/mason_install_spec.lua` and the native installation check. Remove the workaround when Mason handles transient locks itself.
+
+The test lock also records [Diffview-plus 0.40](https://github.com/dlyongemallo/diffview-plus.nvim/tree/8ff0bced00ec2b1f054f062e35aa83934d941693) and [crates.nvim on main](https://github.com/saecki/crates.nvim/tree/c5c50753e2b067b0a78eb96e6b3abccd960f7b8d). Recheck the Git adapter's temporary-file write and the first manifest attachment when updating these plugins.
+
+For hard pins, update the plugin spec's `commit` and its entry in `tests/plugins.lock` together. Run `make test-ci` and `make test-plugin-load` on both builds. [Updating an existing install](../doc/language-tooling.md#updating-an-existing-install)

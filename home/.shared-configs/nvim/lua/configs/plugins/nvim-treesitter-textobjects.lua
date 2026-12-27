@@ -118,6 +118,24 @@ for _, mapping in ipairs(motions) do
   end, { desc = desc })
 end
 
+-- g:no_plugin_maps also stops matchit from mapping %. Use it only to jump between keywords and
+-- tags. The built-in % is better at brackets, because it skips quoted ones in every filetype.
+vim.keymap.set('n', '%', function()
+  local count = vim.v.count
+  if count == 0 then
+    local view, from = vim.fn.winsaveview(), vim.api.nvim_win_get_cursor(0)
+    vim.fn['matchit#Match_wrapper']('', 1, 'n')
+    local to = vim.api.nvim_win_get_cursor(0)
+    local char = vim.api.nvim_get_current_line():sub(to[2] + 1, to[2] + 1)
+    if not vim.deep_equal(from, to) and not vim.bo.matchpairs:find(char, 1, true) then
+      return
+    end
+    vim.fn.winrestview(view)
+  end
+  -- As if typed, so that a failed jump still stops a running macro. :normal would hide it.
+  vim.api.nvim_feedkeys((count > 0 and count or '') .. '%', 'ni', false)
+end, { desc = 'Jump to the matching bracket, keyword or tag' })
+
 -- ============================================================================
 -- REPEATABLE MOTIONS
 -- ============================================================================

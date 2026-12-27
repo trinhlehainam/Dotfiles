@@ -12,6 +12,9 @@ describe('on-demand Tree-sitter', function()
     'toml',
     'vue',
     'php',
+    'php_only',
+    'blade',
+    'razor',
     'html',
     'javascript',
     'typescript',
@@ -115,7 +118,7 @@ describe('on-demand Tree-sitter', function()
     }
     package.loaded['configs.plugins.noice'] = { parsers = {} }
     package.loaded['configs.lsp'] =
-      { parsers = { 'bash', 'tsx', 'c_sharp', 'yaml', 'vue', 'php', 'html' } }
+      { parsers = { 'bash', 'tsx', 'c_sharp', 'yaml', 'vue', 'php', 'blade', 'razor', 'html' } }
   end)
   after_each(function()
     pcall(vim.api.nvim_del_augroup_by_name, 'dotfiles-treesitter')
@@ -205,6 +208,12 @@ describe('on-demand Tree-sitter', function()
   it('installs PHP injection parsers even if the host parser already exists', function()
     installed.php = true
     check_companions('php', { 'css', 'html', 'javascript', 'jsdoc', 'phpdoc', 'regex' })
+  end)
+  it('installs the languages embedded in Blade templates', function()
+    check_companions('blade', { 'bash', 'blade', 'css', 'html', 'javascript', 'php_only' })
+  end)
+  it('installs the languages embedded in Razor templates', function()
+    check_companions('razor', { 'css', 'html', 'javascript', 'razor' })
   end)
   it('includes Vue script/style grammars without installing unrelated languages', function()
     check_companions(

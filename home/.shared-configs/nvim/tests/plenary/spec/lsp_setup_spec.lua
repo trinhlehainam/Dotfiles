@@ -108,6 +108,7 @@ describe('LSP server setup', function()
         notify = function(method, params)
           if method == 'workspace/didChangeConfiguration' then
             received.settings = vim.deepcopy(params.settings)
+            received.first_settings = received.first_settings or received.settings
           elseif method == 'exit' then
             terminate()
           end
@@ -153,6 +154,7 @@ describe('LSP server setup', function()
     h.write_json(h.join(root, '.vscode', 'settings.json'), {
       ['Lua.completion.callSnippet'] = 'Replace',
       ['Lua.workspace.checkThirdParty'] = false,
+      ['Lua.workspace.library'] = { 'project' },
     })
     h.write_json(h.join(other_root, '.vscode', 'settings.json'), {
       ['Lua.completion.callSnippet'] = 'Both',
@@ -161,7 +163,9 @@ describe('LSP server setup', function()
 
     local native_snippet
     vim.lsp.config('lua_ls', {
-      settings = { Lua = { completion = { callSnippet = 'Disable' } } },
+      settings = {
+        Lua = { completion = { callSnippet = 'Disable' }, workspace = { library = { 'default' } } },
+      },
       before_init = function(params, config)
         params.initializationOptions = { from_native_hook = true }
         config.settings.Lua.runtime = { version = 'LuaJIT' }
@@ -178,6 +182,7 @@ describe('LSP server setup', function()
     assert.equals('LuaJIT', received.settings.Lua.runtime.version)
     assert.equals('Replace', native_snippet)
     assert.is_false(received.settings.Lua.workspace.checkThirdParty)
+    assert.same({ 'default', 'project' }, received.settings.Lua.workspace.library)
     assert.equals('Disable', vim.lsp.config.lua_ls.settings.Lua.completion.callSnippet)
   end)
 
@@ -282,6 +287,162 @@ describe('LSP server setup', function()
     assert.equals(1, #received.settings.Lua.workspace.library)
     assert.is_false(received.settings.Lua.telemetry.enable)
   end)
+
+  it('keeps TypeScript executable choices local while applying project editor settings', function()
+    local root = h.mktemp_root(base, 'vue')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['vtsls.autoUseWorkspaceTsdk'] = true,
+      ['vtsls.typescript.globalTsdk'] = 'custom-sdk',
+      ['vtsls.tsserver.globalPlugins'] = { { name = 'project-plugin', location = 'local' } },
+      ['typescript.tsdk'] = 'other-sdk',
+      ['typescript.tsserver.nodePath'] = 'custom-node',
+      ['typescript.tsserver.pluginPaths'] = { 'custom-plugin' },
+      ['typescript.inlayHints.parameterNames.enabled'] = 'all',
+    })
+    use_servers({ vtsls = require('configs.lsp.typescript').servers.vtsls })
+    require('configs.plugins.nvim-lspconfig')
+
+    local client, received = start_client('vtsls', { root_dir = root })
+    assert.is_false(received.first_settings.vtsls.autoUseWorkspaceTsdk)
+    for _, settings in ipairs({ client.settings, received.settings }) do
+      assert.is_false(settings.vtsls.autoUseWorkspaceTsdk)
+      assert.is_nil(vim.tbl_get(settings, 'vtsls', 'typescript', 'globalTsdk'))
+      assert.is_nil(settings.typescript.tsdk)
+      assert.is_nil(vim.tbl_get(settings, 'typescript', 'tsserver', 'nodePath'))
+      assert.is_nil(vim.tbl_get(settings, 'typescript', 'tsserver', 'pluginPaths'))
+      local plugins = settings.vtsls.tsserver.globalPlugins
+      assert.equals(1, #plugins)
+      assert.equals('@vue/typescript-plugin', plugins[1].name)
+      assert.is_true(plugins[1].enableForWorkspaceTypeScriptVersions)
+      assert.equals('all', settings.typescript.inlayHints.parameterNames.enabled)
+    end
+  end)
+
+  it('ignores a parent Rust executable outside a Git worktree or Jujutsu repository', function()
+    h.write_json(h.join(base, '.vscode', 'settings.json'), {
+      ['rust-analyzer.server.path'] = 'outside',
+    })
+    h.write_file(h.join(base, 'worktree', '.git'), 'gitdir: ../repo/.git/worktrees/worktree')
+    h.mktemp_root(base, 'jj/.jj')
+    local settings = require('configs.project.vscode_settings')
+    for _, name in ipairs({ 'worktree', 'jj' }) do
+      local dir = h.mktemp_root(base, name .. '/src')
+      local defaults = { ['rust-analyzer'] = {} }
+      local resolved = settings.start_settings(dir, 'rust-analyzer', defaults)
+      assert.is_nil(resolved['rust-analyzer'].server)
+    end
+  end)
+
+  it('gives rust-analyzer current project settings at every start', function()
+    local root = h.mktemp_root(base, 'rust')
+    local path = h.join(root, '.vscode', 'settings.json')
+    h.write_json(path, {
+      ['rust-analyzer.check.command'] = 'check',
+      ['rust-analyzer.cargo.features'] = { 'one' },
+      ['rust-analyzer.cargo.target'] = 'wasm32-unknown-unknown',
+    })
+    use_servers({})
+    require('configs.plugins.nvim-lspconfig')
+    vim.lsp.config('rust-analyzer', {})
+    package.loaded['rustaceanvim.config.server'] = {
+      load_rust_analyzer_settings = function(_, opts)
+        return vim.deepcopy(opts.default_settings)
+      end,
+    }
+    dofile(vim.g.project_settings_test_repo_root .. '/lua/plugins/rustaceanvim.lua').init()
+    local server = vim.g.rustaceanvim.server
+
+    -- The Cargo workspace can be a folder inside the project.
+    local cargo_root = h.join(root, 'backend')
+    local defaults = {
+      ['rust-analyzer'] = {
+        cargo = { features = { 'default' } },
+        check = { command = 'clippy', extraArgs = { '--no-deps' } },
+      },
+    }
+    local client, received = start_client('rust-analyzer', {
+      root_dir = cargo_root,
+      default_settings = defaults,
+      settings = server.settings(cargo_root, defaults),
+      init_options = { detachedFiles = { 'standalone.rs' } },
+      before_init = server.before_init,
+    })
+    -- cargo check rejects the argument that the plugin adds for clippy.
+    local expected = {
+      cargo = { features = { 'one' }, target = 'wasm32-unknown-unknown' },
+      check = { command = 'check' },
+    }
+    assert.same(expected, client.settings['rust-analyzer'])
+    expected.detachedFiles = { 'standalone.rs' }
+    assert.same(expected, received.init_options)
+
+    -- A restart reads the file again and keeps projects that were opened later. Those would not
+    -- load next to a detached file.
+    local other = { name = 'other', uri = vim.uri_from_fname(h.join(root, 'other')) }
+    table.insert(client.workspace_folders, other)
+    h.write_json(path, { ['rust-analyzer.cargo.features'] = { 'two' } })
+    client = restart_client(client)
+    expected = { cargo = { features = { 'two' } }, check = defaults['rust-analyzer'].check }
+    assert.same(expected, client.settings['rust-analyzer'])
+    assert.same(other, client.workspace_folders[2])
+
+    -- :RustAnalyzer target stores its choice in the config that a restart reuses.
+    client.config.settings['rust-analyzer'].cargo.target = 'x86_64-unknown-linux-gnu'
+    expected.cargo.target = 'x86_64-unknown-linux-gnu'
+    assert.same(expected, restart_client(client).settings['rust-analyzer'])
+    assert.same(expected, received.init_options)
+    package.loaded['rustaceanvim.config.server'] = nil
+  end)
+
+  it(
+    'uses the first Cargo member for shared Rust settings, including reload and restart',
+    function()
+      local root = h.mktemp_root(base, 'workspace')
+      local first = h.join(root, 'one', '.vscode', 'settings.json')
+      local function set_features(path, feature)
+        h.write_json(path, {
+          ['rust-analyzer.cargo.features'] = { feature },
+          ['rust-analyzer.server.path'] = 'analyzer-' .. feature,
+        })
+      end
+      set_features(h.join(root, '.vscode', 'settings.json'), 'outer')
+      set_features(first, 'inner')
+      set_features(h.join(root, 'two', '.vscode', 'settings.json'), 'other')
+      use_servers({})
+      require('configs.plugins.nvim-lspconfig')
+      vim.lsp.config('rust-analyzer', {})
+      package.loaded['rustaceanvim.config.server'] = {
+        load_rust_analyzer_settings = function(_, opts)
+          return vim.deepcopy(opts.default_settings)
+        end,
+      }
+      dofile(vim.g.project_settings_test_repo_root .. '/lua/plugins/rustaceanvim.lua').init()
+      local server = vim.g.rustaceanvim.server
+      local defaults = { ['rust-analyzer'] = {} }
+      local function resolve(member)
+        local file = h.join(root, member, 'src', 'main.rs')
+        return server.root_dir(file, function(path)
+          assert.equals(file, path)
+          return root
+        end)
+      end
+      assert.equals(root, resolve('one'))
+      local settings = server.settings(root, defaults)
+      assert.equals('analyzer-inner', settings['rust-analyzer'].server.path)
+      local client = start_client('rust-analyzer', {
+        root_dir = root,
+        default_settings = defaults,
+        settings = settings,
+        before_init = server.before_init,
+      })
+      assert.same({ 'inner' }, client.settings['rust-analyzer'].cargo.features)
+      assert.equals(root, resolve('two'))
+      set_features(first, 'reloaded')
+      assert.same({ 'reloaded' }, server.settings(root, defaults)['rust-analyzer'].cargo.features)
+      assert.same({ 'reloaded' }, restart_client(client).settings['rust-analyzer'].cargo.features)
+      package.loaded['rustaceanvim.config.server'] = nil
+    end
+  )
 
   it('configures every server before enabling it for already open buffers', function()
     vim.lsp.config('lua_ls', {

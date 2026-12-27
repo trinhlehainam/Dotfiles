@@ -81,15 +81,7 @@ return {
       ---@field cur_layout? dotfiles.DiffviewLayoutLike
       ---@field emitter? dotfiles.DiffviewEmitterLike
 
-      -- Diffview virtual buffers may contain raw CP932 bytes from git.
-      -- Convert only when the current main diff buffer is SJIS/CP932.
-      ---@param fenc string?
-      ---@return boolean
-      local function is_sjis_fenc(fenc)
-        fenc = (fenc or ''):lower()
-        return fenc == 'cp932' or fenc == 'sjis' or fenc == 'shift_jis'
-      end
-
+      local files = require('features.diffview_files')
       local ok_lib, diffview_lib = pcall(require, 'diffview.lib')
 
       ---@param view? dotfiles.DiffviewViewLike
@@ -174,13 +166,6 @@ return {
           and vim.api.nvim_buf_get_name(bufnr):match('^diffview://') ~= nil
       end
 
-      -- Use main side encoding as the fast/explicit signal for cp932 conversion.
-      ---@return boolean
-      local function is_main_sjis()
-        local main_buf = current_main_buffer()
-        return main_buf ~= nil and is_sjis_fenc(vim.bo[main_buf].fileencoding)
-      end
-
       ---@param bufnr integer
       local function apply_diffview_project_settings(bufnr)
         if not ok_lib then
@@ -199,62 +184,9 @@ return {
         project_options.apply_filetype_settings_for_root(bufnr, root)
       end
 
-      -- force=true: trust SJIS signal from main buffer and decode directly.
-      -- force=false: decode only when cp932->utf8->cp932 roundtrip matches raw bytes.
-      ---@param raw string
-      ---@param force boolean
-      ---@return string|nil
-      local function decode_cp932(raw, force)
-        local ok_decode, converted = pcall(vim.iconv, raw, 'cp932', 'utf-8')
-        if not ok_decode or not converted or converted == '' then
-          return nil
-        end
-
-        if force then
-          return converted
-        end
-
-        -- Commit readonly buffers may not expose encoding metadata.
-        -- Decode only when cp932<->utf8 roundtrip preserves original bytes.
-        local ok_roundtrip, roundtrip = pcall(vim.iconv, converted, 'utf-8', 'cp932')
-        if not ok_roundtrip or roundtrip ~= raw then
-          return nil
-        end
-
-        return converted
-      end
-
-      -- Per-buffer one-shot conversion guard (important for diff3/diff4).
-      ---@param target_buf integer
-      ---@param force boolean
-      local function decode_buffer_once(target_buf, force)
-        if vim.b[target_buf].sjis_decoded then
-          return
-        end
-
-        local raw = table.concat(vim.api.nvim_buf_get_lines(target_buf, 0, -1, false), '\n')
-        -- Empty buffers have nothing to decode; mark as handled to keep one-shot behavior.
-        if raw == '' then
-          vim.b[target_buf].sjis_decoded = true
-          return
-        end
-
-        local converted = decode_cp932(raw, force)
-        if not converted then
-          return
-        end
-
-        local was_modifiable = vim.bo[target_buf].modifiable
-        vim.bo[target_buf].modifiable = true
-        vim.api.nvim_buf_set_lines(
-          target_buf,
-          0,
-          -1,
-          false,
-          vim.split(converted, '\n', { plain = true })
-        )
-        vim.bo[target_buf].modifiable = was_modifiable
-        vim.b[target_buf].sjis_decoded = true
+      local function prepare_diffview_buf(bufnr, ctx)
+        local view = ok_lib and diffview_lib.get_current_view()
+        files.prepare(bufnr, ctx, view, current_main_buffer(view))
       end
 
       -- One-shot post-open behavior for blame -> Diffview:
@@ -290,6 +222,15 @@ return {
       end
 
       diffview.setup({
+        -- Diffview asks `git grep` whether a file is text. In a UTF-8 locale, git on macOS and Linux
+        -- can overlook Shift-JIS text, and Diffview would show that file as empty. Other commands
+        -- keep the locale, because history searches need it for Japanese text.
+        git_cmd = require('utils.common').IS_WINDOWS and { 'git' } or {
+          'sh',
+          '-c',
+          'case " $* " in *" grep "*) export LC_ALL=C ;; esac; exec git "$@"',
+          'git',
+        },
         hooks = {
           view_opened = function(view)
             attach_diffview_codelens_listener(view)
@@ -307,19 +248,36 @@ return {
           view_leave = function()
             clear_diffview_codelens()
           end,
-          diff_buf_read = function(bufnr, _)
+          diff_buf_win_enter = function(bufnr, _, ctx)
+            if is_diffview_buf(bufnr) then
+              prepare_diffview_buf(bufnr, ctx)
+              -- Diff mode has its own folds, and nvim-ufo raises errors here after an undo.
+              local ok_ufo, ufo = pcall(require, 'ufo')
+              if ok_ufo then
+                ufo.detach(bufnr)
+              end
+            end
+          end,
+          diff_buf_read = function(bufnr, ctx)
             -- diff_buf_read also fires for local file buffers; only process
             -- Diffview virtual buffers here.
             if not is_diffview_buf(bufnr) then
               return
             end
 
-            decode_buffer_once(bufnr, is_main_sjis())
+            prepare_diffview_buf(bufnr, ctx)
             apply_diffview_project_settings(bufnr)
             apply_pending_blame_jump(bufnr)
           end,
         },
       })
+
+      -- A restored session can hold empty leftovers of Diffview's buffers. Diffview removes them when
+      -- a session loads, but it is not loaded yet at that point, and would then show the staged file
+      -- as empty.
+      pcall(function()
+        require('diffview.session').cleanup()
+      end)
     end,
   },
   -- 'tpope/vim-rhubarb',

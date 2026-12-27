@@ -4,7 +4,6 @@ return {
   dependencies = {
     'nvim-neotest/nvim-nio',
     'nvim-lua/plenary.nvim',
-    'antoinemadec/FixCursorHold.nvim',
     'nvim-treesitter/nvim-treesitter',
 
     -- adapters
@@ -12,7 +11,6 @@ return {
     'nvim-neotest/neotest-plenary',
     'nvim-neotest/neotest-python',
     'olimorris/neotest-phpunit',
-    'V13Axel/neotest-pest',
     'mrcjkb/rustaceanvim',
     'fredrikaverpil/neotest-golang',
   },

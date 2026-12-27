@@ -40,6 +40,24 @@ require('configs.bootstrap').setup({ lazy = { config = options } })
 local plugins, pending
 local failures = {}
 
+local function verify_revision(plugin, job, lock)
+  local name = plugin.name
+  if plugin.virtual then
+    io.stdout:write(name .. ' (virtual)\n')
+    return
+  end
+  local git = job:wait(2000)
+  if git.code ~= 0 then
+    failures[#failures + 1] = ('%s checkout unavailable (exit %d): %s'):format(name, git.code, git.stderr or '')
+    return
+  end
+  local revision = vim.trim(git.stdout)
+  io.stdout:write(name .. ' ' .. revision .. '\n')
+  if not lock[name] or lock[name].commit ~= revision then
+    failures[#failures + 1] = name .. ' checkout does not match the staged lock'
+  end
+end
+
 function _G.nvim_test_check()
   local lazy = require('lazy')
   plugins = lazy.plugins()
@@ -48,21 +66,20 @@ function _G.nvim_test_check()
   pending = vim.tbl_filter(function(plugin) return not plugin._.loaded end, plugins)
 
   local lock = vim.json.decode(table.concat(vim.fn.readfile(lockfile), '\n'))
-  for _, plugin in ipairs(plugins) do
-    local name = plugin.name
-    if plugin.virtual then
-      io.stdout:write(name .. ' (virtual)\n')
-    else
-      local git = vim.system({ 'git', '-C', plugin.dir, 'rev-parse', '--verify', 'HEAD' }, { text = true }):wait(2000)
-      local revision = vim.trim(git.stdout)
-      if git.code ~= 0 then
-        failures[#failures + 1] = name .. ' checkout unavailable: ' .. git.stderr
-      else
-        io.stdout:write(name .. ' ' .. revision .. '\n')
-        if not lock[name] or lock[name].commit ~= revision then
-          failures[#failures + 1] = name .. ' checkout does not match the staged lock'
-        end
+  -- Serial Git launches alone can exceed the 30 s timeout on Windows.
+  -- Limit concurrency and keep the output in plugin order.
+  local batch_size = 4
+  for first = 1, #plugins, batch_size do
+    local last = math.min(first + batch_size - 1, #plugins)
+    local jobs = {}
+    for i = first, last do
+      local plugin = plugins[i]
+      if not plugin.virtual then
+        jobs[i] = vim.system({ 'git', '-C', plugin.dir, 'rev-parse', '--verify', 'HEAD' }, { text = true })
       end
+    end
+    for i = first, last do
+      verify_revision(plugins[i], jobs[i], lock)
     end
   end
   for _, name in ipairs(vim.fn.sort(vim.tbl_keys(require('lazy.core.config').spec.disabled))) do
@@ -74,17 +91,11 @@ function _G.nvim_test_check()
 end
 
 function _G.nvim_test_after_drain(record_notification)
-  -- These providers can retain notifications instead of emitting a Neovim message.
+  -- Noice can retain notifications instead of emitting a Neovim message.
   local noice = package.loaded['noice.message.manager']
   if noice then
     for _, message in ipairs(noice.get({ event = 'notify' }, { history = true, sort = true })) do
       record_notification(message:content(), message.level)
-    end
-  end
-  local notify = package.loaded.notify
-  if notify then
-    for _, message in ipairs(notify.history({ include_hidden = true })) do
-      record_notification(message.message, message.level)
     end
   end
 

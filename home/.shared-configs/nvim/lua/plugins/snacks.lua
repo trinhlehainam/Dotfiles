@@ -49,12 +49,38 @@ return {
     -- ╰─────────────────────────────────────────────────────────╯
     -- Enable other useful snacks modules
     bigfile = { enabled = true },
-    notifier = { enabled = false }, -- using nvim-notify via noice
+    -- Noice sends notifications here.
+    notifier = {
+      enabled = true,
+      timeout = 5000,
+      padding = false, -- It would cut off the end of wrapped messages.
+      -- The popup's height comes from the length of each line. An empty line would count as none,
+      -- and a wide character that does not fit leaves a cell free. Spaces make up for both.
+      style = function(buf, notif, ctx)
+        ctx.notifier:get_render('compact')(buf, notif, ctx)
+        for i, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+          local cells = vim.fn.strdisplaywidth(line)
+          local is_wide = cells > vim.fn.strchars(line)
+          local spaces = line == '' and 1 or is_wide and math.floor(cells / 40) or 0
+          vim.api.nvim_buf_set_lines(buf, i - 1, i, false, { line .. (' '):rep(spaces) })
+        end
+      end,
+    },
     quickfile = { enabled = true },
-    statuscolumn = { enabled = false }, -- using custom statuscolumn
     terminal = { enabled = true },
     image = { enabled = true },
+    styles = {
+      -- Show long messages in full, and keep brackets that Markdown would hide.
+      notification = { wo = { wrap = true, conceallevel = 0 } },
+    },
   },
+  config = function(_, opts)
+    local notify = vim.notify
+    require('snacks').setup(opts)
+    -- The notifier takes over vim.notify at once. Leave that to Noice, so that messages
+    -- from startup stay in :messages and in the Noice history.
+    vim.notify = notify
+  end,
 
   -- ╭─────────────────────────────────────────────────────────╮
   -- │                       Keymaps                           │
