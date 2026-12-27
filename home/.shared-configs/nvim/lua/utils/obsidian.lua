@@ -77,8 +77,9 @@ function M.complete_after_pause(source, context, callback)
       callback(response)
     end)
   end
-  if requested == settled then
-    settled = nil
+  local already_paused = requested == settled
+  settled = nil
+  if already_paused then
     return search()
   end
 

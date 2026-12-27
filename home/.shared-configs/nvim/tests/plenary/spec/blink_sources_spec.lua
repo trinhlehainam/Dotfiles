@@ -2,6 +2,9 @@ describe('Blink project completion', function()
   local modules = {
     'blink.cmp.config',
     'blink.cmp.sources.lib',
+    'blink.cmp.sources.lib.queue',
+    'blink.cmp.sources.lib.tree',
+    'blink.cmp.sources.lsp',
     'easy-dotnet.completion.blink',
     'easy-dotnet.rpc.rpc',
   }
@@ -125,5 +128,53 @@ describe('Blink project completion', function()
     })
     assert.equals('13.0.3', items[1].insertText)
     assert.equals('easy-dotnet', items[1].source_id)
+  end)
+
+  -- blink keeps one context id for a whole link and holds newer text until the running request ends.
+  it('searches an Obsidian link once through the real blink queue', function()
+    local searches, menus = {}, {}
+    package.loaded['blink.cmp.sources.lsp'] = {
+      new = function()
+        return {
+          get_completions = function(_, context, callback)
+            searches[#searches + 1] = context.line
+            callback({
+              is_incomplete_forward = true,
+              is_incomplete_backward = true,
+              items = { { label = context.line } },
+            })
+          end,
+        }
+      end,
+    }
+    local queue = require('blink.cmp.sources.lib.queue').new({ id = 1 }, function(context)
+      menus[#menus + 1] = context.line
+    end)
+    local function type_text(line)
+      vim.api.nvim_set_current_line(line .. ' ')
+      vim.api.nvim_win_set_cursor(0, { 1, #line })
+      queue:get_completions({
+        id = 1,
+        bufnr = buf,
+        line = line,
+        cursor = { 1, #line },
+        bounds = { start_col = 3, length = #line - 2 },
+        trigger = { initial_kind = 'keyword' },
+        providers = { 'lsp' },
+      })
+    end
+
+    type_text('plain')
+    assert.same({ 'plain' }, searches)
+
+    vim.b.obsidian_buffer = true
+    for _, line in ipairs({ '[[b', '[[bu', '[[bud' }) do
+      type_text(line)
+    end
+    assert.is_true(vim.wait(5000, function()
+      return menus[#menus] == '[[bud'
+    end, 10))
+    queue:destroy()
+    assert.same({ 'plain', '[[bud' }, searches)
   end)
 end)
