@@ -64,13 +64,12 @@ end
 
 ---Start programs given by bare name through their full path.
 ---
----On macOS, and since 1.53 on Linux, libuv calls posix_spawn() for each $PATH entry until one
----works. Every failure starts and discards a process while the editor waits. Checking for the
----file first is far cheaper.
+---Since 1.53, libuv on Linux calls posix_spawn() for each $PATH entry until one works. Every
+---failure starts and discards a process while the editor waits. Checking for the file first is
+---far cheaper. macOS starts programs the same way, but gains too little to justify a wrapper.
 ---Remove this once Neovim ships a libuv with https://github.com/libuv/libuv/pull/5390.
 function M.setup()
-  local searches_in_editor = vim.fn.has('mac') == 1 or vim.uv.version() >= 0x013500 -- 1.53.0
-  if vim.fn.has('win32') == 1 or not searches_in_editor then
+  if vim.fn.has('linux') == 0 or vim.uv.version() < 0x013500 then -- 1.53.0
     return
   end
 

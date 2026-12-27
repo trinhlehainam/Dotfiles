@@ -47,7 +47,7 @@ describe('configs.spawn', function()
   end
 
   before_each(function()
-    if vim.fn.has('win32') == 1 then
+    if vim.fn.has('linux') == 0 then
       return
     end
     root = vim.fn.resolve(vim.fn.tempname())
@@ -73,38 +73,38 @@ describe('configs.spawn', function()
     end
   end)
 
-  local function unix_it(name, test)
+  local function linux_it(name, test)
     it(name, function()
-      if vim.fn.has('win32') == 0 then
+      if vim.fn.has('linux') == 1 then
         test()
       end
     end)
   end
 
-  it('leaves native Windows alone', function()
+  it('installs only on Linux with a libuv that searches PATH in the editor process', function()
     local original_has = vim.fn.has
-    vim.fn.has = function(feature)
-      return feature == 'win32' and 1 or original_has(feature)
-    end
     local before = uv.spawn
-    local ok, err = pcall(require('configs.spawn').setup)
-    local after = uv.spawn
-    vim.fn.has = original_has
-    assert.is_true(ok, err)
-    assert.equals(before, after)
+    local installed = {}
+    for _, case in ipairs({ { 1, 0x013500 }, { 1, 0x013401 }, { 0, 0x013500 } }) do
+      vim.fn.has = function(feature)
+        return feature == 'linux' and case[1] or original_has(feature)
+      end
+      uv.version = function()
+        return case[2]
+      end
+      package.loaded['configs.spawn'] = nil
+      local ok, err = pcall(function()
+        require('configs.spawn').setup()
+      end)
+      vim.fn.has = original_has
+      installed[#installed + 1] = uv.spawn ~= before
+      uv.spawn = before
+      assert.is_true(ok, err)
+    end
+    assert.same({ true, false, false }, installed)
   end)
 
-  unix_it('installs only where libuv searches PATH in the editor process', function()
-    local before = uv.spawn
-    uv.version = function()
-      return 0x013401
-    end
-    package.loaded['configs.spawn'] = nil
-    require('configs.spawn').setup()
-    assert.equals(vim.fn.has('mac') == 1, before ~= uv.spawn)
-  end)
-
-  unix_it('starts the first match by full path in one attempt', function()
+  linux_it('starts the first match by full path in one attempt', function()
     script('b', 'first')
     script('c', 'second')
     vim.env.PATH = path_of('missing', 'b', 'c')
@@ -112,7 +112,7 @@ describe('configs.spawn', function()
     assert.same({ root .. '/b/tool' }, started)
   end)
 
-  unix_it('skips directories, plain files and files used as directories', function()
+  linux_it('skips directories, plain files and files used as directories', function()
     vim.fn.mkdir(root .. '/dir/tool', 'p')
     write(root .. '/plain/tool', { '#!/bin/sh', 'echo plain' }, 420) -- 0644
     write(root .. '/file', {})
@@ -122,7 +122,7 @@ describe('configs.spawn', function()
     assert.same({ root .. '/good/tool' }, started)
   end)
 
-  unix_it('continues past a script whose interpreter is missing', function()
+  linux_it('continues past a script whose interpreter is missing', function()
     write(root .. '/broken/tool', { '#!' .. root .. '/no-interpreter' })
     script('good', 'good')
     vim.env.PATH = path_of('broken', 'good')
@@ -131,7 +131,7 @@ describe('configs.spawn', function()
     assert.same({ 'tool' }, started)
   end)
 
-  unix_it('ignores clear_env without env, like luv', function()
+  linux_it('ignores clear_env without env, like luv', function()
     script('good', 'good')
     vim.env.PATH = path_of('good')
     assert.equals('good', same_as_libuv('tool', { clear_env = true }).out)
@@ -156,7 +156,7 @@ describe('configs.spawn', function()
     assert.same({ 'good\n', 'good\n' }, outputs)
   end)
 
-  unix_it('continues past scripts whose interpreter cannot start', function()
+  linux_it('continues past scripts whose interpreter cannot start', function()
     script('good', 'good')
     write(root .. '/directory/tool', { '#!' .. root })
     write(root .. '/plain', {}, 420)
@@ -170,7 +170,7 @@ describe('configs.spawn', function()
     end
   end)
 
-  unix_it('accepts an interpreter line without a final newline', function()
+  linux_it('accepts an interpreter line without a final newline', function()
     write(root .. '/good/tool', {})
     local file = assert(io.open(root .. '/good/tool', 'wb'))
     file:write('#!/bin/sh')
@@ -180,13 +180,13 @@ describe('configs.spawn', function()
     assert.same({ root .. '/good/tool' }, started)
   end)
 
-  unix_it('installs only once', function()
+  linux_it('installs only once', function()
     local before = uv.spawn
     require('configs.spawn').setup()
     assert.equals(before, uv.spawn)
   end)
 
-  unix_it('searches the PATH given to the child', function()
+  linux_it('searches the PATH given to the child', function()
     script('editor', 'editor')
     script('child', 'child')
     vim.env.PATH = path_of('editor')
@@ -195,7 +195,7 @@ describe('configs.spawn', function()
     same_as_libuv('tool', { clear_env = true, env = { A = '1' } })
   end)
 
-  unix_it('leaves relative and empty entries to libuv, which resolves them in cwd', function()
+  linux_it('leaves relative and empty entries to libuv, which resolves them in cwd', function()
     script('cwd/bin', 'relative')
     script('cwd', 'empty')
     script('good', 'good')
@@ -210,7 +210,7 @@ describe('configs.spawn', function()
     assert.same({ root .. '/good/tool' }, started)
   end)
 
-  unix_it('sees PATH changes and tools installed or removed during the session', function()
+  linux_it('sees PATH changes and tools installed or removed during the session', function()
     script('late', 'late')
     vim.env.PATH = path_of('early')
     same_as_libuv('tool')
@@ -222,7 +222,7 @@ describe('configs.spawn', function()
     assert.equals('late', same_as_libuv('tool').out)
   end)
 
-  unix_it('reports the same errors as libuv', function()
+  linux_it('reports the same errors as libuv', function()
     write(root .. '/plain/tool', {}, 420)
     assert(uv.fs_symlink('loop', root .. '/loop'))
     script('good', 'good')
@@ -235,13 +235,13 @@ describe('configs.spawn', function()
     assert.is_false(pcall(uv.spawn, 'tool'))
   end)
 
-  unix_it('does not touch names with a slash', function()
+  linux_it('does not touch names with a slash', function()
     script('good', 'good')
     assert.equals('good', same_as_libuv('./tool', { cwd = root .. '/good' }).out)
     assert.same({ './tool' }, started)
   end)
 
-  unix_it('works in a fast event and still reports the exit', function()
+  linux_it('works in a fast event and still reports the exit', function()
     script('good', 'good')
     vim.env.PATH = path_of('good')
     local code, spawn_error
