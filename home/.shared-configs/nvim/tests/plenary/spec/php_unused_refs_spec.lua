@@ -349,6 +349,22 @@ describe('Intelephense unused reference diagnostics', function()
     end)
   end
 
+  it('does not reuse counts from before an edit that is saved at once', function()
+    attach_indexed()
+    share({ lens(1, 'unused', '0 References') })
+    assert_hint()
+    vim.lsp.codelens.enable(true, { bufnr = bufnr })
+    share({ lens(1, 'unused', '0 References') })
+
+    edit('unused();')
+    save()
+    -- The renderer waits longer after an edit and still holds the old lens here.
+    share({ lens(1, 'unused') })
+    request(resolve_method, 'unused')(nil, lens(1, 'unused', '1 Reference'))
+    wait_for_change(1)
+    assert.same({}, unused_diagnostics(bufnr))
+  end)
+
   it('does not reuse the old counts of a renderer that failed to refresh', function()
     attach()
     vim.lsp.codelens.enable(true, { bufnr = bufnr })

@@ -19,7 +19,8 @@ local INDEX_COMMAND = 'IntelephenseIndexWorkspace'
 ---@field timer? uv.uv_timer_t
 ---@field refresh_seq integer
 ---@field stale boolean The hints do not cover the current text yet.
----@field replaced table<lsp.CodeLens, true> Drawn lenses that the renderer's last list outdated.
+---@field replaced? table<lsp.CodeLens, true> Lenses drawn before the renderer's last list. Nil after
+---an edit, until the renderer has a new list.
 ---@field running? { client: vim.lsp.Client, ids: table<integer, true> } Requests of a refresh.
 
 local commands_registered = false
@@ -308,11 +309,11 @@ end
 
 ---@param lenses lsp.CodeLens[]
 ---@param rendered lsp.CodeLens[]
----@param replaced table<lsp.CodeLens, true>
+---@param replaced? table<lsp.CodeLens, true>
 local function reuse_rendered_counts(lenses, rendered, replaced)
   local by_line = {}
   for _, lens in ipairs(rendered) do
-    if lens.command and lens.command.title ~= '' and not replaced[lens] then
+    if lens.command and lens.command.title ~= '' and replaced and not replaced[lens] then
       local line = lens.range.start.line
       by_line[line] = by_line[line] or {}
       table.insert(by_line[line], lens)
@@ -448,7 +449,7 @@ local function attach_unused_reference_updates_once(bufnr)
     return
   end
 
-  local state = { refresh_seq = 0, stale = true, replaced = {} }
+  local state = { refresh_seq = 0, stale = true }
   unused_refs_states[bufnr] = state
   pcall(vim.api.nvim_clear_autocmds, { group = unused_refs_augroup, buffer = bufnr })
   vim.api.nvim_create_autocmd({ 'BufWritePost', 'BufWinEnter' }, {
@@ -530,7 +531,7 @@ local function attach_unused_reference_updates_once(bufnr)
         return true
       end
 
-      state.stale = true
+      state.stale, state.replaced = true, nil
       schedule_unused_reference_refresh(buf, state, UNUSED_REFS_PAUSE_MS)
     end,
     on_reload = function(_, buf)
@@ -538,7 +539,7 @@ local function attach_unused_reference_updates_once(bufnr)
         return true
       end
 
-      state.stale = true
+      state.stale, state.replaced = true, nil
       schedule_unused_reference_refresh(buf, state, UNUSED_REFS_DELAY_MS)
     end,
     on_detach = function(_, buf)
