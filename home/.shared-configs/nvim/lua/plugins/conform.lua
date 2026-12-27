@@ -4,5 +4,6 @@ return { -- Formatter
   event = { 'BufWritePre' },
   config = function()
     require('configs.plugins.conform')
+    require('conform').formatters.csharpier = require('utils.csharpier').formatter
   end,
 }
