@@ -25,6 +25,8 @@ return {
 
     ---Without a source, lualine starts `git diff` on every buffer switch and save. Starting a
     ---program blocks Neovim, for tens of milliseconds on Windows. gitsigns already has the counts.
+    ---It skips files over 40,000 lines, which therefore show none. Raising its max_file_length made
+    ---typing in such files stall for up to a quarter of a second.
     ---https://github.com/nvim-lualine/lualine.nvim/wiki/Component-snippets#using-external-source-for-diff
     local function diff_source()
       local status = vim.b.gitsigns_status_dict
