@@ -182,6 +182,8 @@ describe('reusing Laravel views and override signs', function()
   it('gives every request a list that is no older than the request', function()
     php.slow = 60
     local _, later = run(views, function()
+      -- Timers count from the loop's cached time, so refresh it or this can end too early.
+      vim.uv.update_time()
       nio.sleep(50)
       write('resources/views/late.blade.php')
       return views()
