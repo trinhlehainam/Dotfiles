@@ -155,13 +155,13 @@ $global:zoxidePath = (Get-Command zoxide -CommandType Application -ErrorAction S
 if ($zoxidePath -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage')
 {
 	Invoke-Expression (& { (zoxide init powershell --hook none --no-cmd | Out-String) })
-	$global:zoxideAdd = $null
 	$global:zoxideLast = $PWD.ProviderPath
 
 	# Two adds at once could lose one, and a query should find the folder just visited.
 	function global:Wait-ZoxideAdd
 	{
-		if ($zoxideAdd) { $null = $zoxideAdd.WaitForExit(5000) }
+		# Give up on an add that hangs, so that it costs this wait only once.
+		if ($zoxideAdd -and -not $zoxideAdd.WaitForExit(5000)) { $global:zoxideAdd = $null }
 	}
 
 	function global:Add-ZoxideFolder
@@ -196,7 +196,7 @@ if ($zoxidePath -and $ExecutionContext.SessionState.LanguageMode -eq 'FullLangua
 			$null = Add-ZoxideFolder
 		}
 	}
-} else
+} elseif ($zoxidePath)
 {
 	Invoke-Expression (& { (zoxide init powershell | Out-String) })
 }

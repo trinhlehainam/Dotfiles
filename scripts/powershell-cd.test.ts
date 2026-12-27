@@ -15,7 +15,7 @@ test.skipIf(!pwsh || process.platform === "win32")("cd starts fnm only when need
     writeFileSync(join(bin, "zoxide"), String.raw`#!/bin/sh
 if [ "$1" = init ]; then
   echo "$*" >> "$STUB_DIR/init"
-  echo 'function global:__zoxide_z { "$args|" + (@(Get-Content -LiteralPath "$env:STUB_DIR/added")[-1]) }'
+  echo 'function global:__zoxide_z { "$args|" + (@(Get-Content -LiteralPath "$env:STUB_DIR/added")[-1]) }; function global:__zoxide_zi { "zi $args" }'
 else
   sleep 1
   [ "$1 $2" = "add --" ] && printf '%s\n' "$3" >> "$STUB_DIR/added"
@@ -50,7 +50,9 @@ fi
 
     const source = readFileSync(profile, "utf8");
     const tail = join(temp, "tail.ps1");
-    writeFileSync(tail, source.slice(source.indexOf("fnm env --use-on-cd")));
+    const start = source.indexOf("fnm env --use-on-cd");
+    expect(start).toBeGreaterThan(0);
+    writeFileSync(tail, source.slice(start));
     const check = join(temp, "check.ps1");
     writeFileSync(check, String.raw`
 param($Tail, $Projects, $Folders)
@@ -72,12 +74,22 @@ foreach ($folder in $Folders -split '\|')
 $null = prompt
 $exitCode = $LASTEXITCODE
 $found = z some words
+$foundInteractive = zi words
+# Loading the profile again must not forget an add that still runs, and one that hangs may cost its wait only once.
+$hung = $global:zoxideAdd = Start-Process sleep 30 -PassThru
+. $Tail
+$keptAdd = $global:zoxideAdd -eq $hung
+$null = z words
+$watch.Restart()
+$null = z words
+$afterHung = $watch.ElapsedMilliseconds
+$hung.Kill()
 Set-Location Env:
 $null = prompt
 $global:zoxidePath = Join-Path $PSScriptRoot 'missing'
 Set-Location -LiteralPath $PSScriptRoot
 $missing = prompt
-@{ firstPrompt = $firstPrompt; text = $text; exitCode = $exitCode; found = $found; missing = $missing } | ConvertTo-Json -Compress
+@{ firstPrompt = $firstPrompt; text = $text; exitCode = $exitCode; found = $found; foundInteractive = $foundInteractive; missing = $missing; keptAdd = $keptAdd; afterHung = $afterHung } | ConvertTo-Json -Compress
 `);
     const result = Bun.spawnSync(
       [pwsh!, "-NoLogo", "-NoProfile", "-File", check, tail, Object.keys(projects).join("|"), folders.join("|")],
@@ -92,6 +104,9 @@ $missing = prompt
     expect(state.firstPrompt).toBeLessThan(900);
     expect(lines("added")).toEqual(folders);
     expect(state.found).toBe(`some words|${folders.at(-1)}`);
+    expect(state.foundInteractive).toBe("zi words");
+    expect(state.keptAdd).toBe(true);
+    expect(state.afterHung).toBeLessThan(2000);
     expect(state.text).toBe("prompt>");
     expect(state.missing).toBe("prompt>");
     expect(state.exitCode).toBe(7);
