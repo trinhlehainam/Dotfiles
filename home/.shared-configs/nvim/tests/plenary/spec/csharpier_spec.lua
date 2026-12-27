@@ -148,6 +148,20 @@ describe('csharpier command', function()
     assert.equals(first, opened)
   end)
 
+  it('lets dotnet decide when a manifest cannot be read', function()
+    local open = io.open
+    io.open = function(path, mode)
+      if vim.fs.basename(path) == 'dotnet-tools.json' then
+        return nil, 'Permission denied', 13
+      end
+      return open(path, mode)
+    end
+    local cmd = command()
+    io.open = open
+    assert.same(LOCAL, cmd)
+    assert.equals(1, checks)
+  end)
+
   it('works without dotnet', function()
     programs.dotnet = nil
     manifest('dotnet-tools.json', 'csharpier')
