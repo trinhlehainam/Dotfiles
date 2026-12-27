@@ -81,7 +81,13 @@ export LS_COLORS='no=00:fi=00:di=00;34:ln=01;36:pi=40;33:so=01;35:do=01;35:bd=40
 function _dotfiles_load_completion {
   local placeholder=$functions[_$1] script
   # uv refuses to run inside a project whose uv.toml it rejects.
-  script=$(builtin cd -q / && command "$@" 2>/dev/null) || return
+  script=$(
+    # Resolve explicit config paths before leaving the project, only in the generator.
+    if [[ $1 == (uv|uvx) && -n ${UV_CONFIG_FILE-} && $UV_CONFIG_FILE != /* ]]; then
+      export UV_CONFIG_FILE="$PWD/$UV_CONFIG_FILE"
+    fi
+    builtin cd -q / && command "$@" 2>/dev/null
+  ) || return
   eval "$script"
   # Without a replacement, calling the placeholder again would recurse.
   [[ $functions[_$1] != "$placeholder" ]]

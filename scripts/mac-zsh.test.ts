@@ -260,6 +260,23 @@ test.skipIf(!zsh)("fnm, uv and uvx completions are generated once, on first use"
   } finally { f.close(); }
 });
 
+test.skipIf(!zsh)("uv and uvx completion generators can read a relative UV_CONFIG_FILE", () => {
+  const f = fixture();
+  try {
+    const config = "project settings/uv.toml";
+    mkdirSync(join(f.home, "project settings"));
+    writeFileSync(join(f.home, config), "offline = true\n");
+    for (const name of ["uv", "uvx"]) {
+      f.command(name, `test "$PWD" = / || exit 1
+        test "$(cat "$UV_CONFIG_FILE")" = "offline = true" || exit 1
+        echo '_${name}() { print -r -- "${name} ready"; }; compdef _${name} ${name}'`);
+    }
+    const result = f.run('_uv && _uvx && print -r -- "$UV_CONFIG_FILE"', false, { UV_CONFIG_FILE: config });
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(`uv ready\nuvx ready\n${config}\n`);
+  } finally { f.close(); }
+});
+
 test.skipIf(!zsh)("Brew prefix is queried only when shellenv leaves it missing or stale", () => {
   const f = fixture();
   try {
