@@ -1,15 +1,14 @@
 local lspconfig = vim.env.LSPCONFIG_DIR or (vim.fn.stdpath('data') .. '/lazy/nvim-lspconfig')
 
 describe('Tailwind file watching', function()
-  local has, util = vim.fn.has, package.loaded['lspconfig.util']
+  local has, runtimepath = vim.fn.has, vim.o.runtimepath
 
   before_each(function()
-    -- The upstream file loads this module but calls it only to find a root.
-    package.loaded['lspconfig.util'] = {}
+    vim.opt.runtimepath:append(lspconfig)
   end)
 
   after_each(function()
-    vim.fn.has, package.loaded['lspconfig.util'] = has, util
+    vim.fn.has, vim.o.runtimepath = has, runtimepath
   end)
 
   for system, editor_watches in pairs({ linux = false, mac = true, win32 = true }) do

@@ -41,7 +41,8 @@ return {
     tailwindcss = {
       -- nvim-lspconfig turns on file watching by the editor, which Neovim leaves off
       -- on Linux: it walks every project folder, vendor included, on the main loop.
-      -- The server then uses its own watcher.
+      -- The server then uses its bundled watcher. Remove this once nvim-lspconfig
+      -- follows Neovim's default. https://github.com/neovim/neovim/issues/23291
       capabilities = {
         workspace = {
           didChangeWatchedFiles = { dynamicRegistration = vim.fn.has('linux') == 0 },
