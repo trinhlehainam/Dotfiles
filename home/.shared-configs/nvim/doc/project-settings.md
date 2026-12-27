@@ -56,7 +56,7 @@ A cached diff takes text from the commit, even when the working file is open els
 
 An ASCII hunk keeps the index encoding even if the result now looks identical to the other pane. `:%diffget` only copies differences. If the last difference is an ASCII line, the command leaves the Japanese lines alone. A complete replacement can take the source encoding, including when it moves existing lines. Diffview requires a full text match before converting between UTF-8 and CP932.
 
-While the index buffer stays open, pending hunks keep their source across comparison switches, even with undo disabled. Undo and redo restore a previous version's encoding only if the text changes, for example when undo brings back a deleted Japanese line. Copying the same text again after undo starts a new change.
+While the index buffer stays open, pending hunks keep their source across comparison switches, even with undo disabled. If undo leaves the text unchanged, writing keeps the current index bytes. Undoing a deletion restores the encoding of the line that edit removed. Deleting the line again starts a new change, even if the text looks identical. If Git starts requiring UTF-8 while the index still contains CP932, undo follows the same whole-file conversion rule as a new edit.
 
 Staging the last working hunk can close the index buffer. Let the file panel refresh before editing again. To restore a deleted line, open the staged entry, copy the hunk from the commit pane and write the index pane.
 

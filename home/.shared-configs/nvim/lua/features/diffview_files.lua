@@ -52,12 +52,18 @@ end
 ---@field transfer? dotfiles.IndexTransfer
 ---@field before? dotfiles.IndexTransfer Last observed transfer before this block
 
+---@class dotfiles.IndexVersion
+---@field digest string
+---@field encoding string
+
 ---@class dotfiles.IndexHistory
 ---@field tick integer
 ---@field replacements table<integer, boolean> Whole-buffer replacements by undo number
 ---@field replacement_tick? integer Whole replacement with undo disabled
----@field written table<integer, {encoding: string, digest: string}> Previously staged versions
----@field index_digest? string Decoded text of the current non-ASCII index blob
+---@field written table<integer, dotfiles.IndexVersion> Previously staged versions
+---@field parents {last: integer, version?: dotfiles.IndexVersion}[] Index versions by undo range
+---@field index? dotfiles.IndexVersion Current non-ASCII index
+---@field from_seq? integer Undo number before the last undo or redo
 ---@field current? dotfiles.IndexTransfer
 ---@field changes? table<integer, dotfiles.IndexEdit>
 
@@ -117,6 +123,34 @@ local function staged_version(encoding, text, digest)
   end
 end
 
+-- Two branches can start with identical text but different index bytes.
+-- Undo numbers increase even on a new branch. Store the version replaced
+-- by each range of edits once, without copying it into every undo entry.
+local function remember_parents(history, newest)
+  local groups = history.parents
+  local previous = groups[#groups]
+  if previous and previous.version == history.index then
+    previous.last = math.max(previous.last, newest)
+  elseif not previous or newest > previous.last then
+    groups[#groups + 1] = { last = newest, version = history.index }
+  end
+end
+
+local function parent_version(groups, seq)
+  for i = #groups, 1, -1 do
+    if i == 1 or groups[i - 1].last < seq then
+      return groups[i].version
+    end
+  end
+end
+
+local function change_number(bufnr)
+  if api.nvim_get_current_buf() == bufnr then
+    return vim.fn.changenr()
+  end
+  return vim.fn.undotree(bufnr).seq_cur
+end
+
 -- During undo and redo, curhead marks the block in motion and seq_cur
 -- still identifies the version we are leaving. Keep the source on the
 -- side we reach. A short history can prune the block before the next write.
@@ -128,8 +162,8 @@ local function navigated_transfer(bufnr, history)
   for _, entry in ipairs(undo.entries) do
     if entry.curhead then
       local edit = history.changes[entry.seq]
-      if not edit then
-        break -- A later edit has not been observed in another comparison.
+      if not (edit and edit.transfer) then
+        break -- Intermediate edits can share the last known source.
       end
       if entry.seq == undo.seq_cur then
         return edit.before
@@ -146,11 +180,13 @@ local function watch_index(bufnr, initial)
     tick = api.nvim_buf_get_changedtick(bufnr),
     replacements = {},
     written = { [0] = initial },
-    index_digest = initial and initial.digest,
+    index = initial,
+    parents = {},
   }
   histories[bufnr] = history
   api.nvim_buf_attach(bufnr, false, {
     on_lines = function(_, buf, tick, first, old_end, new_end)
+      history.from_seq = nil
       -- :%diffget touches only differing ranges. A real replacement also
       -- copies the matching lines. No other lines are at risk in a one-line file.
       if
@@ -171,6 +207,10 @@ local function watch_index(bufnr, initial)
       end
     end,
     on_changedtick = function(_, buf)
+      -- A single comparison needs only the undo number. Walking the tree
+      -- on every step of :undo 0 would make a long undo quadratic.
+      history.from_seq = change_number(buf)
+      remember_parents(history, history.from_seq)
       history.current = navigated_transfer(buf, history)
     end,
     on_detach = function()
@@ -200,6 +240,17 @@ local function remember_edits(bufnr, file, index_changed)
       history.replacements[seq] = nil
     end
   end
+  local oldest = undo.seq_last
+  for seq in pairs(changes) do
+    oldest = math.min(oldest, seq)
+  end
+  local parents = {}
+  for _, group in ipairs(history.parents) do
+    if group.last >= oldest then
+      parents[#parents + 1] = group
+    end
+  end
+  history.parents = parents
   for seq in pairs(history.written) do
     if seq ~= 0 and not changes[seq] then
       history.written[seq] = nil
@@ -540,6 +591,9 @@ end
 
 local function write_source(bufnr, file, staged, managed)
   local transfer = pending_transfer(bufnr, file, staged)
+  if not transfer then
+    error('Diffview has no pending changes. Check the index before retrying.', 0)
+  end
   if transfer.unknown and not managed then
     error('Diffview cannot trace edits made after redo. Undo them and copy again.', 0)
   end
@@ -635,11 +689,24 @@ local function keep_index_encoding(file, staged, replaced)
   return ascii_edit(original, staged)
 end
 
-local function change_number(bufnr)
-  if api.nvim_get_current_buf() == bufnr then
-    return vim.fn.changenr()
+-- An undo can restore a version different from the one first written at
+-- its destination. Redo uses the original destination. Check the text in
+-- both cases because undo numbers alone do not uniquely identify it.
+local function previous_version(history, seq, staged)
+  local from = history.from_seq
+  local parent = from and seq < from and parent_version(history.parents, from)
+  local written = history.written[seq]
+  if not (parent or written) then
+    return
   end
-  return vim.fn.undotree(bufnr).seq_cur
+  local digest = vim.fn.sha256(staged)
+  if parent and parent.digest == digest then
+    return parent, digest
+  end
+  if written and written.digest == digest then
+    return written, digest
+  end
+  return nil, digest
 end
 
 -- A normal write within one comparison needs no undo walk or index lookup.
@@ -655,28 +722,34 @@ local function set_encoding(bufnr, file, writing)
   local history = histories[bufnr]
   local tick = api.nvim_buf_get_changedtick(bufnr)
   local seq = staged and change_number(bufnr)
-  local prior = seq and not file.explicit_cp932 and history.written[seq]
-  local digest = prior and vim.fn.sha256(staged)
+  local prior, digest
+  if staged and not file.explicit_cp932 then
+    prior, digest = previous_version(history, seq, staged)
+  end
   if not bo.modified then
     if not unchanged and history.tick ~= tick then
       remember_edits(bufnr, file)
     end
     file.source, file.fenc = source or -1, fenc
   end
-  if prior and digest == prior.digest then
+  local needs_encoding = staged or (encoding == 'ascii' and (writing or not unchanged))
+  -- Git attributes can change while the diff is open, even before an undo.
+  local may_use_cp932 = file.explicit_cp932
+    or saved == 'cp932'
+    or (prior and prior.encoding == 'cp932')
+    or is_sjis(fenc)
+    or history.changes
+  local managed = needs_encoding and may_use_cp932 and git_converts(file)
+  -- If Git now requires UTF-8 for a raw CP932 index, apply the same
+  -- whole-file check to a restored version as to a fresh edit.
+  if prior and not (managed and saved == 'cp932') then
     -- Two saved versions can have identical text in different encodings.
     -- Restore the old encoding only when undo also restores different text.
-    if digest ~= history.index_digest then
-      saved = prior.encoding
-    end
-    if saved == 'cp932' and git_converts(file) then
-      saved = 'utf-8'
+    if not history.index or digest ~= history.index.digest then
+      saved = managed and 'utf-8' or prior.encoding
     end
     encoding = saved
-  elseif staged or (encoding == 'ascii' and (writing or not unchanged)) then
-    -- Git attributes can change while the diff is open. Recheck on write.
-    local managed = (file.explicit_cp932 or saved == 'cp932' or is_sjis(fenc) or history.changes)
-      and git_converts(file)
+  elseif needs_encoding then
     if file.explicit_cp932 and managed then
       error('Git working-tree-encoding changed. Reopen the diff before staging.', 0)
     end
@@ -821,8 +894,14 @@ local function guard_write(adapter)
     if history and not vim.bo[bufnr].modified then
       file.encoding = encoding
       if seq then
-        history.written[seq] = version
-        history.index_digest = version and version.digest
+        remember_parents(history, seq)
+        -- A write after undo can keep different bytes for identical text.
+        -- Leave the original version available for redo.
+        local old = history.written[seq]
+        if not old or not version or old.digest ~= version.digest then
+          history.written[seq] = version
+        end
+        history.index = version
         if history.changes then
           remember_edits(bufnr, file, true)
         end
@@ -910,8 +989,7 @@ function M.prepare(bufnr, ctx, view, main)
     -- :diffget copies text. The index pane writes its own BOM. In a merge
     -- that conflicts on line one, Git puts the BOM inside the conflict
     -- markers, so the working buffer needs the mark from the selected side.
-    local stage = ctx and ctx.rev and ctx.rev.stage
-    if stage and stage > 0 then
+    if ctx and ctx.rev and (ctx.rev.stage or 0) > 0 then
       local working = ctx.toplevel and working_buffer(ctx)
       if not working or not vim.bo[working].bomb then
         return
