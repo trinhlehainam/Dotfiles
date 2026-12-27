@@ -2,6 +2,7 @@ nvim-lua/plenary.nvim 74b06c6c75e4eeb3108ec01852001636d85a932b
 folke/lazy.nvim 306a05526ada86a7b30af95c5cc81ffba93fef97
 saecki/crates.nvim c5c50753e2b067b0a78eb96e6b3abccd960f7b8d
 dlyongemallo/diffview-plus.nvim 8ff0bced00ec2b1f054f062e35aa83934d941693
+folke/snacks.nvim f0b53692ffae53647b2cfd2627e8d9254994fa04
 GustavEikaas/easy-dotnet.nvim b44a8672706c14298876330bc405271220af6aa0
 saghen/blink.cmp 78336bc89ee5365633bcf754d93df01678b5c08f
 rmagatti/auto-session 02a5588f677970a9bc784115c62bef9e5855499b
