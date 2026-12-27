@@ -3,6 +3,12 @@
 {{- else if not (semverCompare ">=2.68.0-0" .chezmoi.version.version) -}}
 {{- /* Before 2.68.0, "chezmoi destroy" on a directory of externals deletes the source directory. */ -}}
 {{- fail "chezmoi 2.68.0 or later is required on Linux and macOS" -}}
+{{- else if has .chezmoi.command (list "merge" "merge-all") -}}
+{{- /* All externals of one directory have the same source path, so merge results would overwrite each other. */ -}}
+{{- warnf "%s skips the shared files in home/.shared-configs, edit them there" .chezmoi.command -}}
+{}
+{{- else if not (stat (joinPath .chezmoi.sourceDir ".shared-configs.json")) -}}
+{{- fail "the hook did not list the shared files, run chezmoi init" -}}
 {{- else -}}
 {{ include ".shared-configs.json" }}
 {{- end -}}

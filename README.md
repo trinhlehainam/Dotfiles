@@ -10,7 +10,7 @@ chezmoi apply
 
 Edit Neovim and Yazi in `home/.shared-configs/nvim/` and `home/.shared-configs/yazi/`. On Linux and macOS, chezmoi deploys those files directly, as [externals](https://www.chezmoi.io/reference/special-files/chezmoiexternal-format/) that a hook lists in `home/.shared-configs.json`. On Windows, the hook generates a template wrapper for each file. Edit WezTerm directly in `home/dot_config/wezterm/`.
 
-Do not use `chezmoi edit`, `merge` or `add` on the shared files. `chezmoi re-add` skips them. On Windows, the next chezmoi command overwrites text saved to a wrapper. On Linux and macOS, the next command stops, says where the text belongs and prints the command that deletes the leftover. There, `chezmoi merge-all` stops first if it would merge several shared files from one directory, because each merge would overwrite the one before.
+Do not use `chezmoi edit`, `merge` or `add` on the shared files. `chezmoi re-add` skips them. On Windows, the next chezmoi command overwrites text saved to a wrapper. On Linux and macOS, the next command stops, says where the text belongs and prints the command that deletes the leftover. There, `chezmoi merge` and `merge-all` skip the shared files.
 
 To add a shared tool, create `home/.shared-configs/<tool>/` and put its configuration files there. File names cannot use chezmoi attributes such as `executable_`. Register the source directory and its Unix and Windows targets. [Tool registry](scripts/tools.config.ts)
 

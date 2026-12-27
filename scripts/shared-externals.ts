@@ -19,7 +19,7 @@ function fileUrl(absolutePath: string): string {
   return `file://${absolutePath.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-/** Lists regular files as sorted POSIX paths, skipping names that start with a dot. */
+/** Lists regular files as sorted POSIX paths. */
 function listFiles(rootDir: string, relativeDir = ""): string[] {
   let entries: Dirent[];
   try {
@@ -37,7 +37,7 @@ function listFiles(rootDir: string, relativeDir = ""): string[] {
       if (entry.isDirectory()) {
         return listFiles(rootDir, relativePath);
       }
-      return entry.isFile() && !entry.name.startsWith(".") ? [relativePath] : [];
+      return entry.isFile() ? [relativePath] : [];
     })
     .sort();
 }
@@ -104,33 +104,6 @@ function findSourceFiles({ hostPlatform, tool }: ReconcileRuntime): SourceFile[]
   });
 }
 
-/**
- * `chezmoi merge-all` gives all shared files of one directory the same source path, so each merge
- * would overwrite the one before. Other commands leave at most a file that assertNoLeftovers reports.
- */
-function assertMergeAllIsSafe(runtime: ReconcileRuntime, rawPaths: string[]): void {
-  const targetRoot = path.join(process.env.CHEZMOI_DEST_DIR ?? runtime.hostHome, runtime.hostPlatform.targetPrefix);
-  const outdated = rawPaths.filter(
-    (rawPath) =>
-      readIfExists(path.join(targetRoot, rawPath)) !== readIfExists(path.join(runtime.rawRoot, rawPath)),
-  );
-  const clashing = outdated.filter((rawPath) =>
-    outdated.some((other) => other !== rawPath && path.dirname(other) === path.dirname(rawPath)),
-  );
-
-  if (clashing.length > 0) {
-    throw new StopError(
-      [
-        "`chezmoi merge-all` cannot merge several shared files from one directory. Nothing was changed.",
-        ...clashing.map((rawPath) => `  ${path.join(targetRoot, rawPath)}`),
-        `To keep an edit made to one of these, first copy it to the same file in ${runtime.rawRoot}`,
-        "Then update them. This asks before it overwrites an edited file:",
-        `  chezmoi apply ${quote(targetRoot)}`,
-      ].join("\n"),
-    );
-  }
-}
-
 function quote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
@@ -191,10 +164,15 @@ export function reconcileExternals(
   const previousRemoveEntries = (readIfExists(removeManifestPath) ?? "").split(/\r?\n/);
   const externals: Externals = {};
   const candidates: string[] = [];
+  // Includes hidden files such as .keep, because they make chezmoi manage their directory.
+  const ordinaryTargets = runtimes.flatMap(({ hostPlatform }, index) =>
+    sourceFiles[index]!
+      .filter(({ legacy }) => !legacy)
+      .map(({ rawPath }) => `${hostPlatform.targetPrefix}/${rawPath}`),
+  );
 
   const summaries = runtimes.map((runtime, index): ReconcileSummary => {
     const { hostHome, hostPlatform, logger, rawRoot, tool } = runtime;
-    const ordinary = sourceFiles[index]!.filter(({ legacy }) => !legacy);
     const wrappers = sourceFiles[index]!.filter(({ legacy }) => legacy);
     const prefix = `${hostPlatform.targetPrefix}/`;
 
@@ -202,11 +180,8 @@ export function reconcileExternals(
       throw new Error(`canonical raw tree not found for tool "${tool.name}": ${rawRoot}`);
     }
 
-    const rawPaths = listFiles(rawRoot);
+    const rawPaths = listFiles(rawRoot).filter((name) => !path.posix.basename(name).startsWith("."));
     assertNoLeftovers(runtime, sourceFiles[index]!, rawPaths);
-    if (process.env.CHEZMOI_COMMAND === "merge-all") {
-      assertMergeAllIsSafe(runtime, rawPaths);
-    }
 
     for (const rawPath of rawPaths) {
       externals[prefix + rawPath] = {
@@ -223,15 +198,12 @@ export function reconcileExternals(
     ]);
     const added = rawPaths.filter((rawPath) => !previous.has(rawPath));
     const removed = [...previous].filter((rawPath) => !rawPaths.includes(rawPath)).sort();
-    const moved = new Set(ordinary.map(({ rawPath }) => prefix + rawPath));
 
     candidates.push(
-      ...[
-        ...removed.map((rawPath) => prefix + rawPath),
-        ...previousRemoveEntries.filter(
-          (entry) => entry.startsWith(prefix) && existsSync(path.join(hostHome, entry)),
-        ),
-      ].filter((entry) => !moved.has(entry)),
+      ...removed.map((rawPath) => prefix + rawPath),
+      ...previousRemoveEntries.filter(
+        (entry) => entry.startsWith(prefix) && existsSync(path.join(hostHome, entry)),
+      ),
     );
 
     const rawDisplayRoot = path.relative(runtime.repoRoot, rawRoot);
@@ -259,7 +231,7 @@ export function reconcileExternals(
   });
 
   // chezmoi rejects removing a path that is also a target, or a parent or child of one.
-  const targets = Object.keys(externals);
+  const targets = [...Object.keys(externals), ...ordinaryTargets];
   const removeEntries = [...new Set(candidates)]
     .filter((entry) => !targets.some((target) => overlaps(entry, target)))
     .sort();

@@ -1,10 +1,13 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
+  chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+
+// Each test starts several processes, which is slow on a busy machine.
+setDefaultTimeout(60_000);
 
 // Runs real chezmoi commands through the hook, with every chezmoi path inside a temporary directory.
 const cwd = resolve(import.meta.dir, "..");
@@ -109,7 +112,7 @@ test("the repository's own shared files deploy byte for byte", () => {
     expect(readFileSync(target(name)).equals(readFileSync(join(shared, name)))).toBe(true);
   }
   expect(chezmoi("verify")).toMatchObject({ status: 0 });
-}, 30_000);
+});
 
 test("re-add between a pull and apply does not block or revert the pulled files", () => {
   write(raw("init.lua"), "pulled\n");
@@ -151,7 +154,7 @@ test("the hook does not depend on how many files a command names", () => {
     });
     expect(result).toMatchObject({ status: 0, stderr: "" });
   }
-}, 20_000);
+});
 
 unixTest("add works on ordinary files and directories beside the shared ones", () => {
   write(target("init.lua backup"), "ordinary\n");
@@ -164,13 +167,11 @@ unixTest("add works on ordinary files and directories beside the shared ones", (
 
 unixTest.each([
   ["edit", ["edit"], "create_empty_"],
-  ["merge", ["merge"], "create_empty_"],
-  ["merge-all with one outdated file per directory", ["merge-all"], "create_empty_"],
   ["add", ["add", "--force"], "init.lua"],
 ])("text that %s saves for a shared file survives, and the next command reports it", (_, command, leftover) => {
   write(target("init.lua"), "target edit\n");
   const path = join(repo, sourceDir, leftover);
-  const saved = chezmoi(...command, ...(command[0] === "merge-all" ? [] : [target("init.lua")]));
+  const saved = chezmoi(...command, target("init.lua"));
   if (saved.output.includes("create_empty_: invalid path")) {
     // Newer versions refuse to edit the file. Nothing is saved, so nothing can be lost.
     expect(existsSync(path)).toBe(false);
@@ -190,28 +191,61 @@ unixTest.each([
   expect(chezmoi("status")).toMatchObject({ status: 0 });
 });
 
-unixTest("merge-all stops before it saves two shared files to one path, and its advice works", () => {
-  write(raw("new-a.lua"), "pulled\n");
-  write(raw("new-b.lua"), "pulled\n");
-  const result = chezmoi("merge-all");
-  expect(result.status).not.toBe(0);
-  expect(result.output).toContain(`${target("new-a.lua")}\n`);
-  expect(result.output).toContain(`chezmoi apply '${target(".")}'\n`);
-  expect(result.output).not.toContain(target("init.lua"));
+// chezmoi gives all externals of one directory the same source path, so each merge result would
+// overwrite the one before. It also merges files that differ only in their mode.
+unixTest.each([
+  ["merge-all", ["merge-all"]],
+  ["merge-all on a directory", ["merge-all", "."]],
+  ["merge on two files", ["merge", "init.lua", "other.lua"]],
+])("%s never opens a merge tool for shared files", (_, [command, ...names]) => {
+  write(target("init.lua"), "target edit\n");
+  chmodSync(target("other.lua"), 0o600);
+  const result = chezmoi(command!, ...names.map(target));
+  expect(result.output).not.toContain("create_empty_");
   expect(existsSync(join(repo, sourceDir))).toBe(false);
-
-  expect(chezmoi("apply", target("."))).toMatchObject({ status: 0 });
-  expect(chezmoi("merge-all")).toMatchObject({ status: 0 });
+  expect(read(target("init.lua"))).toBe("target edit\n");
+  expect(chezmoi("status").output).toContain("init.lua");
 });
 
-unixTest("merge-all merges ordinary files while a pulled shared file is not applied yet", () => {
+unixTest.each([
+  ["merge-all", () => ["merge-all"]],
+  ["merge-all with a path", (path: string) => ["merge-all", path]],
+  ["merge", (path: string) => ["merge", path]],
+])("%s merges ordinary files while several shared files are pending", (_, command) => {
   const ordinary = join(repo, "home/dot_ordinary");
+  const deployed = join(temp, "ho me/.ordinary");
   write(ordinary, "source\n");
   expect(chezmoi("apply")).toMatchObject({ status: 0 });
-  write(join(temp, "ho me/.ordinary"), "target edit\n");
+  write(deployed, "target edit\n");
   write(raw("init.lua"), "pulled\n");
-  expect(chezmoi("merge-all")).toMatchObject({ status: 0 });
+  write(raw("other.lua"), "pulled\n");
+  expect(chezmoi(...command(deployed))).toMatchObject({ status: 0 });
   expect(read(ordinary)).toBe("saved by tool\n");
+  expect(existsSync(join(repo, sourceDir))).toBe(false);
+});
+
+unixTest.each([
+  ["a file", "init.lua"],
+  ["only .keep", ".keep"],
+])("a shared file can become an ordinary directory with %s", (_, name) => {
+  write(raw("lua/example.lua"), "shared\n");
+  write(raw("lua/stale.lua"), "shared\n");
+  expect(chezmoi("apply")).toMatchObject({ status: 0 });
+  rmSync(raw("lua"), { recursive: true });
+  write(join(repo, sourceDir, "lua/example.lua", name), name === ".keep" ? "" : "ordinary\n");
+  expect(chezmoi("apply", "--force")).toMatchObject({ status: 0 });
+  expect(statSync(target("lua/example.lua")).isDirectory()).toBe(true);
+  expect(existsSync(target("lua/stale.lua"))).toBe(false);
+  expect(chezmoi("verify")).toMatchObject({ status: 0 });
+});
+
+unixTest("without the hook, chezmoi says how to install it", () => {
+  rmSync(join(repo, "home/.shared-configs.json"));
+  const config = join(temp, "config/chezmoi.toml");
+  write(config, read(config).replace(/\[hooks[^]*/, ""));
+  const result = chezmoi("status");
+  expect(result.status).not.toBe(0);
+  expect(result.output).toContain("run chezmoi init");
 });
 
 unixTest("edit and merge still open ordinary files beside the shared ones", () => {
