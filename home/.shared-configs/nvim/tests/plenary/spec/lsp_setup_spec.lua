@@ -206,6 +206,41 @@ describe('LSP server setup', function()
     assert.is_nil((sibling.settings.intelephense.files or {}).exclude)
   end)
 
+  it('skips the slow Tailwind class check unless the project turns it on', function()
+    local root = h.mktemp_root(base, 'opted-in')
+    local other = h.mktemp_root(base, 'default')
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['tailwindCSS.lint.suggestCanonicalClasses'] = 'warning',
+      ['tailwindCSS.lint.cssConflict'] = 'error',
+    })
+    -- nvim-lspconfig sets other lint rules; they must survive the merge.
+    vim.lsp.config('tailwindcss', {
+      settings = { tailwindCSS = { validate = true, lint = { invalidApply = 'error' } } },
+    })
+    use_servers({ tailwindcss = require('configs.lsp.tailwindcss').servers.tailwindcss })
+    require('configs.plugins.nvim-lspconfig')
+
+    local _, default = start_client('tailwindcss', { root_dir = other })
+    assert.same({
+      tailwindCSS = {
+        validate = true,
+        lint = { invalidApply = 'error', suggestCanonicalClasses = 'ignore' },
+      },
+    }, default.settings)
+
+    local _, opted_in = start_client('tailwindcss', { root_dir = root })
+    assert.same({
+      tailwindCSS = {
+        validate = true,
+        lint = {
+          invalidApply = 'error',
+          suggestCanonicalClasses = 'warning',
+          cssConflict = 'error',
+        },
+      },
+    }, opted_in.settings)
+  end)
+
   it('isolates direct clients across workspaces and server names', function()
     local a = h.mktemp_root(base, 'workspace-a')
     local b = h.mktemp_root(base, 'workspace-b')
