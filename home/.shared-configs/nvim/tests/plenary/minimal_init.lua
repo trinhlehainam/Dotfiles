@@ -101,6 +101,7 @@ vim.api.nvim_create_user_command('DotfilesTest', function(opts)
     timeouts['diffview_write_spec.lua'] = 360000
     timeouts['diffview_history_spec.lua'] = 360000
     timeouts['diffview_source_spec.lua'] = 360000
+    timeouts['diffview_mixed_spec.lua'] = 360000
     timeouts['git_diffview_codelens_spec.lua'] = 90000
   end
   for _, path in ipairs(paths) do

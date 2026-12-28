@@ -2,26 +2,16 @@ local api = vim.api
 local fixture = require('diffview_fixture')
 
 describe('Diffview line sources', function()
-  local diff
+  local diff, edit_block, normal
 
   before_each(function()
     diff = fixture.new()
+    edit_block, normal = diff.edit, diff.normal
   end)
 
   after_each(function()
     diff.close()
   end)
-
-  local function encodings()
-    return {
-      ['utf-8'] = function(text)
-        return text
-      end,
-      cp932 = function(text)
-        return assert(vim.iconv(text, 'utf-8', 'cp932'))
-      end,
-    }
-  end
 
   local function copy_shared_line(levels)
     vim.bo[diff.working].fileencoding = 'utf-8'
@@ -149,11 +139,6 @@ describe('Diffview line sources', function()
     assert.equals('top\n' .. cp932 .. '\ngap\nrest\n', diff.stage())
   end)
 
-  local function edit_block(first, last, lines)
-    vim.bo[diff.index].undolevels = vim.bo[diff.index].undolevels
-    api.nvim_buf_set_lines(diff.index, first, last, false, lines)
-  end
-
   it('restores a commit hunk copied before the oldest undo entry', function()
     local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
     vim.bo[diff.working].fileencoding = 'utf-8'
@@ -211,13 +196,6 @@ describe('Diffview line sources', function()
     end)
     assert.equals('gap\n' .. cp932 .. '\nrest\n', diff.stage())
   end)
-
-  local function normal(command)
-    vim.bo[diff.index].undolevels = vim.bo[diff.index].undolevels
-    api.nvim_buf_call(diff.index, function()
-      vim.cmd('silent normal! ' .. vim.keycode(command))
-    end)
-  end
 
   -- These commands report the lines before their bytes, or replace a range
   -- without changing its text. None of them copies from the other pane.
@@ -281,119 +259,6 @@ describe('Diffview line sources', function()
       end)
     end
   end
-
-  -- Both comparisons agree on the encoding. Only one matches the whole pane.
-  for _, older in ipairs({ 'commit', 'working' }) do
-    it('refuses a partial conversion that matches only the older ' .. older .. ' pane', function()
-      local header = vim.iconv('見出し', 'utf-8', 'cp932')
-      local original = header .. '\none\ntwo\n'
-      local complete = { '見出し', '日本', '東京' }
-      local longer = { '見出し', '日本', '東京', 'footer' }
-      vim.bo[diff.working].fileencoding = 'utf-8'
-      api.nvim_buf_set_lines(diff.working, 0, -1, false, older == 'commit' and longer or complete)
-      diff.load_index(original, { header, 'one', 'two' }, older == 'commit' and complete or longer)
-      if older == 'working' then
-        diff.show_comparison()
-      end
-      edit_block(1, 2, { '日本' })
-      diff.show_comparison(older == 'working' and diff.base or nil)
-      edit_block(2, 3, { '東京' })
-      local ok, err = pcall(diff.stage)
-      assert.is_false(ok)
-      assert.matches('partial change', err)
-      assert.equals(original, diff.git('show', ':' .. diff.path))
-    end)
-  end
-
-  it(
-    'refuses a commit copy redone after a switch and duplicated beside the line from Git',
-    function()
-      local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
-      vim.bo[diff.working].fileencoding = 'utf-8'
-      api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'working' })
-      diff.load_index('日本\nrest\n', { '日本', 'rest' }, { cp932, 'head' })
-      edit_block(0, 0, { '日本' })
-      diff.navigate('undo')
-      diff.show_comparison()
-      diff.navigate('redo')
-      normal('1Gyyp')
-      normal('3Gdd')
-      local ok, err = pcall(diff.stage)
-      assert.is_false(ok)
-      assert.matches('partial change', err)
-    end
-  )
-
-  it('refuses two commit copies after the matching line from Git is removed', function()
-    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'working' })
-    diff.load_index('日本\nrest\n', { '日本', 'rest' }, { cp932, 'head' })
-    edit_block(0, 0, { '日本' })
-    diff.show_comparison()
-    normal('1Gyyp')
-    normal('3Gdd')
-    local ok, err = pcall(diff.stage)
-    assert.is_false(ok)
-    assert.matches('partial change', err)
-    assert.equals('日本\nrest\n', diff.git('show', ':' .. diff.path))
-  end)
-
-  for _, encoding in ipairs({ 'utf-8', 'cp932' }) do
-    it('duplicates a ' .. encoding .. ' line from Git with one comparison open', function()
-      local function index(text)
-        return encoding == 'cp932' and vim.iconv(text, 'utf-8', 'cp932') or text
-      end
-      vim.bo[diff.working].fileencoding = encoding == 'cp932' and 'utf-8' or 'cp932'
-      api.nvim_buf_set_lines(diff.working, 0, -1, false, { '追加', 'new' })
-      diff.load_index(index('日本\nold\n'), { index('日本'), 'old' })
-      normal('1Gyyp')
-      assert.equals(index('日本\n日本\nold\n'), diff.stage())
-    end)
-  end
-
-  it('refuses a duplicate when the working file supplies it in another encoding', function()
-    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'old', '日本', 'footer' })
-    diff.load_index(cp932 .. '\nold\n', { cp932, 'old' })
-    edit_block(2, 2, { '日本' })
-    local ok, err = pcall(diff.stage)
-    assert.is_false(ok)
-    assert.matches('partial change', err)
-    assert.equals(cp932 .. '\nold\n', diff.git('show', ':' .. diff.path))
-  end)
-
-  it('duplicates a line from Git restored by undo after a comparison switch', function()
-    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '追加', 'new' })
-    diff.load_index(cp932 .. '\nold\n', { cp932, 'old' })
-    normal('1Gdd')
-    diff.prepare_index({ '別', 'head' })
-    diff.navigate('undo')
-    normal('1Gyyp')
-    assert.equals(cp932 .. '\n' .. cp932 .. '\nold\n', diff.stage())
-  end)
-
-  it('duplicates the nearest of two copies from different panes', function()
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'new' })
-    diff.load_index(
-      'one\ntwo\n',
-      { 'one', 'two' },
-      { vim.iconv('日本', 'utf-8', 'cp932'), 'head' }
-    )
-    edit_block(0, 1, { '日本' })
-    diff.show_comparison()
-    edit_block(1, 2, { '日本' })
-    diff.show_comparison(diff.base)
-    api.nvim_buf_set_lines(diff.working, 0, 1, false, { 'edited' })
-    diff.show_comparison()
-    normal('2Gyyp')
-    normal('1Gdd')
-    assert.equals('日本\n日本\n', diff.stage())
-  end)
 
   it('duplicates a line from Git after a write and a comparison switch', function()
     local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
@@ -467,21 +332,6 @@ describe('Diffview line sources', function()
     diff.navigate('undo')
     diff.navigate('redo')
     assert.equals('日本\ngap\n追加\n', diff.stage())
-  end)
-
-  it('keeps a complete replacement undone before a switch and redone after it', function()
-    local function cp932(text)
-      return vim.iconv(text, 'utf-8', 'cp932')
-    end
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'new', '東京' })
-    local original = { cp932('日本'), 'old', cp932('東京') }
-    diff.load_index(table.concat(original, '\n') .. '\n', original)
-    edit_block(0, -1, { '日本', 'new', '東京' })
-    diff.navigate('undo')
-    diff.prepare_index({ original[1], 'base', original[3] })
-    diff.navigate('redo')
-    assert.equals('日本\nnew\n東京\n', diff.stage())
   end)
 
   it('keeps a complete conversion after a later edit is redone and undone again', function()
@@ -600,179 +450,5 @@ describe('Diffview line sources', function()
     vim.cmd('diffthis | 0,$diffget | diffoff! | tabclose')
     assert.same({ '日本', 'one', 'two' }, api.nvim_buf_get_lines(diff.index, 0, -1, false))
     assert.equals('日本\none\ntwo\n', diff.stage())
-  end)
-
-  it('stages typed text twice while no working file is open', function()
-    for encoding, bytes in pairs(encodings()) do
-      diff.close()
-      diff = fixture.new()
-      local original = bytes('日本')
-      diff.load_index(original .. '\nold\n', { original, 'old' })
-      api.nvim_buf_delete(diff.working, { unload = true })
-      diff.show_comparison()
-      edit_block(1, 2, { '東京' })
-      assert.equals(bytes('日本\n東京\n'), diff.stage(), encoding)
-      edit_block(2, 2, { '大阪' })
-      assert.equals(bytes('日本\n東京\n大阪\n'), diff.stage(), encoding)
-    end
-  end)
-
-  it('duplicates a line that was staged before its commit pane closed', function()
-    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'work' })
-    diff.load_index('old\nrest\n', { 'old', 'rest' }, { cp932, 'rest' })
-    edit_block(0, 1, { '日本' })
-    diff.show_comparison()
-    assert.equals(cp932 .. '\nrest\n', diff.stage())
-    api.nvim_buf_delete(diff.base, { unload = true })
-    diff.show_comparison()
-    normal('1Gyyp')
-    assert.equals(cp932 .. '\n' .. cp932 .. '\nrest\n', diff.stage())
-  end)
-
-  it('keeps the index encoding when one of its lines moves past another', function()
-    for encoding, bytes in pairs(encodings()) do
-      diff.close()
-      diff = fixture.new()
-      vim.bo[diff.working].fileencoding = encoding == 'cp932' and 'utf-8' or 'cp932'
-      api.nvim_buf_set_lines(diff.working, 0, -1, false, { '追加' })
-      local first, second = bytes('日本'), bytes('京都')
-      diff.load_index(first .. '\n' .. second .. '\n', { first, second })
-      normal('1Gddp')
-      assert.equals(second .. '\n' .. first .. '\n', diff.stage(), encoding)
-    end
-  end)
-
-  it('refuses one paste that takes lines from both comparisons', function()
-    -- Table order differs between texts, so try several.
-    local texts = { '日本', '東京', '大阪' }
-    for _, working in ipairs(texts) do
-      for _, commit in ipairs(texts) do
-        if working ~= commit then
-          diff.close()
-          diff = fixture.new()
-          local title = vim.iconv('見出し', 'utf-8', 'cp932')
-          local original = title .. '\none\ntwo\n'
-          vim.bo[diff.working].fileencoding = 'utf-8'
-          api.nvim_buf_set_lines(diff.working, 0, -1, false, { '見出し', working, 'end' })
-          diff.load_index(original, { title, 'one', 'two' }, { '見出し', working, commit })
-          edit_block(2, 3, { commit })
-          diff.show_comparison()
-          edit_block(1, 2, { working })
-          normal('2GVjd')
-          normal('p')
-          local ok, err = pcall(diff.stage)
-          assert.is_false(ok, working .. commit)
-          assert.matches('cannot convert a partial change', err)
-          assert.equals(original, diff.git('show', ':' .. diff.path))
-        end
-      end
-    end
-  end)
-
-  -- A write can remove a Japanese line from Git before undo restores it.
-  for encoding, bytes in pairs(encodings()) do
-    local other = encodings()[encoding == 'cp932' and 'utf-8' or 'cp932']
-
-    local function delete_and_undo(index, commit)
-      vim.bo[diff.working].fileencoding = encoding
-      api.nvim_buf_set_lines(diff.working, 0, -1, false, { '大阪', 'end' })
-      index = vim.tbl_map(bytes, index)
-      diff.load_index(table.concat(index, '\n') .. '\n', index, { other(commit), 'head' })
-      edit_block(0, 1, {})
-      diff.stage()
-      diff.show_comparison()
-      diff.navigate('undo')
-    end
-
-    it('restores a staged deletion in ' .. encoding .. ' after a comparison switch', function()
-      for _, commit in ipairs({ '東京', '日本' }) do
-        diff.close()
-        diff = fixture.new()
-        delete_and_undo({ '日本', 'end' }, commit)
-        edit_block(1, 2, { 'edited' })
-        assert.equals(bytes('日本\nedited\n'), diff.stage(), commit)
-      end
-    end)
-
-    it('adds a ' .. encoding .. ' hunk after restoring a staged deletion', function()
-      delete_and_undo({ '日本', 'end' }, '東京')
-      edit_block(1, 1, { '大阪' })
-      assert.equals(bytes('日本\n大阪\nend\n'), diff.stage())
-    end)
-
-    it('restores one of two ' .. encoding .. ' lines after a staged deletion', function()
-      delete_and_undo({ '日本', '京都', 'end' }, '東京')
-      edit_block(2, 3, { 'edited' })
-      assert.equals(bytes('日本\n京都\nedited\n'), diff.stage())
-    end)
-  end
-
-  it('refuses a line restored from before the index changed its encoding', function()
-    vim.bo[diff.working].fileencoding = 'cp932'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '大阪', 'end' })
-    diff.load_index('first\nend\n', { 'first', 'end' }, { '東京', 'head' })
-    edit_block(1, 2, { 'last' })
-    diff.show_comparison()
-    edit_block(0, 1, { '大阪' })
-    assert.equals(vim.iconv('大阪', 'utf-8', 'cp932') .. '\nlast\n', diff.stage())
-    diff.show_comparison(diff.base)
-    edit_block(0, -1, { '東京', 'head' })
-    assert.equals('東京\nhead\n', diff.stage())
-    diff.navigate('undo')
-    diff.show_comparison()
-    edit_block(1, 2, { 'edited' })
-    local ok, err = pcall(diff.stage)
-    assert.is_false(ok)
-    assert.matches('cannot convert a partial change', err)
-    assert.equals('東京\nhead\n', diff.git('show', ':' .. diff.path))
-  end)
-
-  -- With 'undolevels' at 0, a second u redoes the change.
-  it('keeps the source of a hunk undone after a toggle and a write', function()
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '追加', 'new' })
-    diff.load_index('old\nend\n', { 'old', 'end' }, { vim.iconv('別', 'utf-8', 'cp932'), 'head' })
-    vim.bo[diff.index].undolevels = 0
-    edit_block(1, 2, { 'edited' })
-    diff.show_comparison()
-    edit_block(0, 1, { '追加' })
-    edit_block(0, 1, { 'old' })
-    diff.navigate('undo')
-    diff.navigate('undo')
-    assert.equals('old\nedited\n', diff.stage())
-    diff.navigate('undo')
-    assert.equals('追加\nedited\n', diff.stage())
-  end)
-
-  it('keeps the commit hunk encoding after a complete match is toggled', function()
-    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', '追加', 'old' })
-    diff.load_index('old\n', { 'old' }, { cp932, 'head' })
-    vim.bo[diff.index].undolevels = 0
-    edit_block(0, 0, { '日本' })
-    diff.show_comparison()
-    edit_block(1, 1, { '追加' })
-    diff.navigate('undo')
-    diff.navigate('undo')
-    diff.show_comparison(diff.base)
-    diff.navigate('undo')
-    assert.equals(cp932 .. '\nold\n', diff.stage())
-  end)
-
-  it('restores the original encoding of a deletion toggled before the write', function()
-    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '追加', 'new' })
-    diff.load_index(cp932 .. '\nold\n', { cp932, 'old' })
-    vim.bo[diff.index].undolevels = 0
-    edit_block(0, 1, {})
-    diff.navigate('undo')
-    diff.navigate('undo')
-    assert.equals('old\n', diff.stage())
-    diff.navigate('undo')
-    assert.equals(cp932 .. '\nold\n', diff.stage())
   end)
 end)

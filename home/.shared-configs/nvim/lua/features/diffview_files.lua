@@ -423,7 +423,7 @@ local function line_counts(text, positions)
 end
 
 -- Match the pending non-ASCII lines to the comparisons they came from.
----@return table<dotfiles.IndexSource, table<string, integer>>? sources Nil if no text was added
+---@return table<dotfiles.IndexSource, dotfiles.IndexHunk>? sources Nil if no text was added
 ---@return dotfiles.IndexSource? latest Comparison behind the latest addition, or else the last edit
 ---@return boolean? converted Whether that edit matched the whole source without adding text
 local function pending_sources(bufnr, file, staged)
@@ -476,11 +476,18 @@ local function pending_sources(bufnr, file, staged)
   return sources, latest
 end
 
----@return integer buf
+---@param hunk dotfiles.IndexSource
+---@param additions dotfiles.IndexHunk
+---@return integer? buf
 ---@return string? encoding
-local function check_source(file, hunk, lines, managed)
+local function check_source(file, hunk, additions, managed)
   local buf, encoding = source_buffer(file, hunk)
   if not buf then
+    -- There was no working pane when this text was typed. A pane that
+    -- disappeared after a transfer still has to be checked.
+    if not hunk.base and not hunk.pane and not hunk.fenc and not file.explicit_cp932 then
+      return nil, file.encoding
+    end
     error('Diffview lost the original comparison. Undo the pending edits and copy again.', 0)
   end
   if file.explicit_cp932 then
@@ -493,11 +500,24 @@ local function check_source(file, hunk, lines, managed)
   -- conversion can still be staged when the source contains those lines.
   if not managed and is_sjis(hunk.fenc) ~= is_sjis(encoding) then
     local current = line_counts(buffer_text(buf))
-    for line, count in pairs(lines) do
+    for line, count in pairs(additions.counts) do
       if (current[line] or 0) < count then
         error('Diffview source reading changed. Check the working pane, undo and copy again.', 0)
       end
     end
+  end
+  -- Text typed beside an ASCII-only pane keeps the CP932 index encoding.
+  -- Apply the same rule to each hunk before comparing their encodings.
+  if
+    not managed
+    and file.encoding == 'cp932'
+    and not is_sjis(encoding)
+    and is_ascii(buffer_text(buf))
+  then
+    if additions.copied then
+      error('Diffview source changed. Check the source pane, undo and copy again.', 0)
+    end
+    encoding = 'cp932'
   end
   return buf, encoding
 end
@@ -527,6 +547,7 @@ local function write_source(bufnr, file, staged, managed)
   -- Several comparisons can agree on the encoding. Only the one that supplied
   -- the latest text can prove that the pane is a complete copy.
   local source, fenc = check_source(file, latest, sources[latest], managed)
+  sources[latest] = nil
   for hunk, lines in pairs(sources) do
     local _, encoding = check_source(file, hunk, lines, managed)
     if not managed and not file.explicit_cp932 and is_sjis(encoding) ~= is_sjis(fenc) then
@@ -619,9 +640,13 @@ local function set_encoding(bufnr, file, writing)
   if staged and not file.explicit_cp932 then
     prior, digest = previous_version(history, seq, staged)
   end
+  local differs = source and saved ~= 'ascii' and is_sjis(fenc) ~= (saved == 'cp932')
   if not bo.modified then
     file.source, file.fenc = source or -1, fenc
     history.lines:show(file.base, fenc, source)
+    if differs then
+      history.lines:track()
+    end
   end
   local needs_encoding = staged or (encoding == 'ascii' and (writing or not unchanged))
   -- Git attributes can change while the diff is open, even before an undo.
@@ -646,8 +671,7 @@ local function set_encoding(bufnr, file, writing)
     end
     local text
     -- A different encoding beside the index needs proof of each line's source.
-    local differs = source and saved ~= 'ascii' and is_sjis(fenc) ~= (saved == 'cp932')
-    if staged and (history.lines.text or file.explicit_cp932 or differs or not unchanged) then
+    if staged and (#history.lines.known > 1 or file.explicit_cp932 or differs or not unchanged) then
       source, fenc, reference, text = write_source(bufnr, file, staged, managed)
     end
     local cp932 = saved == 'cp932'

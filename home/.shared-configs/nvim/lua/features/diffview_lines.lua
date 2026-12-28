@@ -1,7 +1,7 @@
 -- Diffview shares one editable index buffer between its staged and unstaged
--- comparisons. Once both may have contributed text, record where each new
--- line came from. Every undo entry keeps the state on both of its sides, so
--- undo and redo restore it instead of guessing from the text.
+-- comparisons. Track new lines once two panes can contribute text or the
+-- index and its source have different encodings. Store both sides of each
+-- relevant undo entry so undo and redo can restore the line sources.
 local api = vim.api
 
 ---@class dotfiles.IndexSource
@@ -9,12 +9,15 @@ local api = vim.api
 ---@field fenc? string
 ---@field pane? integer Buffer that the comparison copies from
 ---@field tick? integer Version of that buffer when last read
----@field words? table<string, true> Its non-ASCII lines since the last switch
+---@field words table<string, integer> Last tick each non-ASCII line was seen on this visit
+---@field changed? boolean The pane changed during this visit
 
 ---@class dotfiles.IndexLine
 ---@field source dotfiles.IndexSource
 ---@field git? string Encoding of Git's own copy of the text
 ---@field order integer Higher for later additions
+---@field supplied? integer When the comparison supplied the text, before any moves
+---@field copied? boolean The source contained this text when it was added
 ---@field was? {text: string, line?: dotfiles.IndexLine} The line before edits within it
 
 ---@class dotfiles.IndexState
@@ -22,6 +25,7 @@ local api = vim.api
 ---@field by dotfiles.IndexSource Comparison on screen during the last edit
 ---@field full? boolean The pane then matched that source without adding text
 ---@field old? boolean Its lines date from before the last write
+---@field restored? table<string, dotfiles.IndexSource> Pane visible when undo restored each staged deletion
 
 ---@class dotfiles.IndexLines
 ---@field buf integer
@@ -29,12 +33,11 @@ local api = vim.api
 ---@field source dotfiles.IndexSource Comparison on screen
 ---@field shown integer Version of the index buffer when it appeared
 ---@field text? string[] Copy of the index text, present only while tracking
----@field cut table<string, {source: dotfiles.IndexSource, git?: string}> Lines removed in this comparison
----@field git table<string, integer> Non-ASCII lines in Git's index
+---@field cut table<string, dotfiles.IndexLine> Lines removed in this comparison
+---@field git table<string, true> Non-ASCII lines in Git's index
 ---@field encoding? string Encoding of Git's index
 ---@field had table<string, string> Encoding in which Git last had each non-ASCII line
 ---@field saved integer Undo number at the last write
----@field shared table<string, true> Lines that both Git and the first comparison supplied
 ---@field state dotfiles.IndexState
 ---@field floor integer Last undo number before tracking began
 ---@field edits table<integer, {before: dotfiles.IndexState, after: dotfiles.IndexState, undone?: boolean}>
@@ -49,54 +52,78 @@ local function is_ascii(text)
   return not text:find('[\128-\255]')
 end
 
+local function all_ascii(lines)
+  for _, line in ipairs(lines) do
+    if not is_ascii(line) then
+      return false
+    end
+  end
+  return true
+end
+
 function Lines.new(buf)
-  local self = setmetatable({ buf = buf, had = {}, saved = -1 }, Lines)
-  self:reset({})
+  local self = setmetatable({ buf = buf, git = {}, had = {}, saved = -1 }, Lines)
+  self:reset({ words = {} })
   return self
 end
 
 ---@param source dotfiles.IndexSource
 function Lines:reset(source, pane)
   self.known, self.state, self.edits = { source }, { rows = {}, by = source }, {}
-  self.floor, self.order, self.git, self.shared = 0, 0, {}, {}
+  self.floor, self.order = 0, 0
   self.text, self.inserted, self.bytes, self.replayed = nil, nil, nil, nil
   self:watch(source, pane)
+end
+
+-- While a comparison is open a copied line can disappear from the source.
+-- Reuse a snapshot across visits only while the pane is unchanged.
+---@param source dotfiles.IndexSource
+local function pane_words(source)
+  local pane = source.pane
+  if pane and api.nvim_buf_is_loaded(pane) then
+    local tick = api.nvim_buf_get_changedtick(pane)
+    if tick ~= source.tick then
+      source.changed, source.tick = source.tick ~= nil, tick
+      for _, line in ipairs(api.nvim_buf_get_lines(pane, 0, -1, false)) do
+        if not is_ascii(line) then
+          source.words[line] = tick
+        end
+      end
+    end
+  end
+  return source.words
 end
 
 function Lines:watch(source, pane)
   self.source, self.cut = source, {}
   self.shown = api.nvim_buf_get_changedtick(self.buf)
-  source.pane, source.tick, source.words = pane, nil, {}
+  if
+    source.pane ~= pane
+    or source.changed
+    or (pane and source.tick ~= api.nvim_buf_get_changedtick(pane))
+  then
+    source.pane, source.tick, source.words, source.changed = pane, nil, {}, nil
+  end
   if self.text then
-    Lines.supplies(source, '')
+    pane_words(source)
   end
-end
-
--- The pane can change or close after a line was copied from it.
----@param source dotfiles.IndexSource
----@return boolean? Whether the comparison has shown this text
-function Lines.supplies(source, text)
-  local pane = source.pane
-  if pane and api.nvim_buf_is_loaded(pane) then
-    local tick = api.nvim_buf_get_changedtick(pane)
-    if tick ~= source.tick then
-      source.tick = tick
-      for _, line in ipairs(api.nvim_buf_get_lines(pane, 0, -1, false)) do
-        if not is_ascii(line) then
-          source.words[line] = true
-        end
-      end
-    end
-  end
-  return source.words[text]
 end
 
 function Lines:edited()
   return self.shown ~= api.nvim_buf_get_changedtick(self.buf)
 end
 
--- Until a second comparison appears, all pending lines share one source.
--- Edits then need no bookkeeping, however long the undo history is.
+-- If the index and the first comparison disagree on encoding, even two
+-- identical lines may have different sources. Otherwise wait for a switch.
+function Lines:track(undo)
+  if self.text then
+    return
+  end
+  pane_words(self.source)
+  self.floor = (undo or vim.fn.undotree(self.buf)).seq_last
+  self.text = api.nvim_buf_get_lines(self.buf, 0, -1, false)
+end
+
 function Lines:show(base, fenc, pane)
   local source
   for _, known in ipairs(self.known) do
@@ -105,36 +132,17 @@ function Lines:show(base, fenc, pane)
     end
   end
   if not source then
-    source = { base = base, fenc = fenc }
+    source = { base = base, fenc = fenc, words = {} }
     if not self.text then
       local undo = vim.fn.undotree(self.buf)
       if not vim.bo[self.buf].modified and not next(undo.entries) then
         return self:reset(source, pane)
       end
-      self.floor = undo.seq_last
-      self.text = api.nvim_buf_get_lines(self.buf, 0, -1, false)
-      if not vim.bo[self.buf].modified then
-        self:staged(self.text)
-      end
-      self:find_shared()
+      self:track(undo)
     end
     table.insert(self.known, source)
   end
   self:watch(source, pane)
-end
-
--- Before tracking began, a copy of a line that Git also has cannot be told
--- apart from it. Do not take a duplicate of either one for Git's own text.
-function Lines:find_shared()
-  local counts = {}
-  for _, line in ipairs(next(self.git) and self.text or {}) do
-    if self.git[line] then
-      counts[line] = (counts[line] or 0) + 1
-      if counts[line] > self.git[line] and Lines.supplies(self.known[1], line) then
-        self.shared[line] = true
-      end
-    end
-  end
 end
 
 -- Every line on screen is now Git's own.
@@ -148,7 +156,6 @@ function Lines:written(seq, encoding, keeps)
     for _, edit in pairs(self.edits) do
       edit.before.old, edit.after.old = true, true
     end
-    self.shared = {}
     local state = { rows = {}, by = self.state.by }
     for row, line in pairs(self.state.rows) do
       if keeps(line.source) then
@@ -172,12 +179,12 @@ function Lines:written(seq, encoding, keeps)
 end
 
 ---@param text string[] The lines in Git's index
----@param encoding? string Nil if it has not changed
+---@param encoding string Encoding of the index
 function Lines:staged(text, encoding)
-  self.git, self.encoding = {}, encoding or self.encoding
+  self.git, self.encoding = {}, encoding
   for _, line in ipairs(text) do
     if not is_ascii(line) then
-      self.git[line] = (self.git[line] or 0) + 1
+      self.git[line] = true
       self.had[line] = self.encoding
     end
   end
@@ -188,25 +195,34 @@ end
 ---@param rows table<integer, dotfiles.IndexLine> Rows of the text already updated
 ---@param first integer
 ---@param last integer End of the new lines
-function Lines:origin(text, rows, first, last)
-  if Lines.supplies(self.source, text) then
-    return { source = self.source }
+---@param replaced? dotfiles.IndexLine Identical line in the range being replaced
+function Lines:origin(text, rows, first, last, replaced)
+  local seen = pane_words(self.source)[text]
+  -- A copy of a Git line can outlive the same text in the working file.
+  if seen and (seen == self.source.tick or not self.git[text]) then
+    return { source = self.source, copied = true }
   end
-  if self.cut[text] then
-    return self.cut[text]
+  if replaced then
+    return replaced
+  end
+  -- A removed Git line must not hide a surviving copy from a different
+  -- encoding. Prefer the pending source when a cut and a copy look alike.
+  local cut = self.cut[text]
+  if cut and not cut.git then
+    return cut
   end
   -- Copies of the same text can differ. :copy and p usually put a new one
   -- next to the line it came from.
-  local nearest, distance
-  for i, line in ipairs(self.text) do
-    if line == text and (i <= first or i > last) then
-      local gap = i <= first and first - i or i - last - 1
-      if not distance or gap < distance then
-        nearest, distance = i, gap
-      end
+  local left, right = first, last + 1
+  while left > 0 or right <= #self.text do
+    if self.text[left] == text then
+      return self:owner(rows[left - 1], text)
+    elseif self.text[right] == text then
+      return self:owner(rows[right - 1], text)
     end
+    left, right = left - 1, right + 1
   end
-  return nearest and self:owner(rows[nearest - 1], text) or { source = self.source }
+  return cut or { source = self.source }
 end
 
 -- Lines without an entry were in Git or came from the first comparison.
@@ -215,8 +231,8 @@ function Lines:owner(line, text)
   if line then
     return line
   end
-  if self.git[text] and not self.shared[text] then
-    return { source = self.source, git = self.encoding }
+  if self.git[text] then
+    return { source = self.source, git = self.encoding, order = 0 }
   end
   return self:unrecorded(text)
 end
@@ -269,12 +285,16 @@ local function reordered(removed, added)
   return vim.deep_equal(before, after)
 end
 
--- Pair lines with equal text, preferring the same position. One command
--- that sorts, joins or filters lines does not change where they came from.
-local function pair_equal(removed, added)
+-- :sort keeps equal lines in order and :sort! reverses them. For other
+-- edits prefer the same position so a replacement cannot take a nearby line.
+local function pair_equal(removed, added, sorted)
   local pairs_, unused = {}, {}
-  for i, text in ipairs(removed) do
-    if added[i] == text then
+  -- Only a reverse sort reports a change when every line is identical.
+  local reverse = sorted and #added > 1 and added[1] >= added[#added]
+  for n = 1, #removed do
+    local i = reverse and n or #removed + 1 - n
+    local text = removed[i]
+    if not sorted and added[i] == text then
       pairs_[i] = i
     elseif not is_ascii(text) then
       unused[text] = unused[text] or {}
@@ -283,7 +303,7 @@ local function pair_equal(removed, added)
   end
   for i, text in ipairs(added) do
     if not pairs_[i] and unused[text] then
-      pairs_[i] = table.remove(unused[text], 1)
+      pairs_[i] = table.remove(unused[text])
     end
   end
   return pairs_
@@ -293,19 +313,29 @@ end
 function Lines:replace(rows, first, removed, added, whole)
   local old = self.state.rows
   -- A replacement that brings other lines along is a copy of all of them.
-  local copied = whole and not reordered(removed, added)
-  local equal, kept = copied and {} or pair_equal(removed, added), {}
+  local sorted = #removed == #added and (whole or #added > 1) and reordered(removed, added)
+  local copied = whole and not sorted
+  local equal, kept = copied and {} or pair_equal(removed, added, sorted), {}
   for _, i in pairs(equal) do
     kept[i] = true
   end
+  -- A replacement can carry an unchanged line along. Only a deletion leaves
+  -- its lines available for a later paste.
+  local displaced = #added == 0 and self.cut or {}
   for i, text in ipairs(removed) do
     if not kept[i] and not is_ascii(text) then
-      self.cut[text] = self:owner(old[first + i - 1], text)
+      displaced[text] = self:owner(old[first + i - 1], text)
     end
   end
   local function origin(text)
-    local from = self:origin(text, rows, first, first + #added)
-    return { source = from.source, git = from.git, order = self.order }
+    local from = self:origin(text, rows, first, first + #added, displaced[text])
+    return {
+      source = from.source,
+      git = from.git,
+      copied = from.copied,
+      order = self.order,
+      supplied = from.supplied or (from.source == self.source and self.order or nil),
+    }
   end
   for i, text in ipairs(added) do
     local row = first + i - 1
@@ -359,9 +389,7 @@ function Lines:changed(first, last, new_last)
     end
   end
   -- Undo must also find the state from before a line of Git's was removed.
-  for _, line in ipairs(vim.list_extend(vim.list_slice(removed), added)) do
-    same = same and is_ascii(line)
-  end
+  same = same and all_ascii(removed) and all_ascii(added)
   self.order = self.order + 1
   -- Some commands report bytes after the lines. A leftover never has the
   -- same extent as the next change of complete lines.
@@ -385,7 +413,7 @@ function Lines:changed(first, last, new_last)
     self:record(seq, {
       rows = same and self.state.rows or rows,
       by = self.source,
-      old = self.state.old,
+      restored = self.state.restored,
     })
   end
 end
@@ -405,7 +433,7 @@ function Lines:navigated()
   if not undo then
     return
   end
-  local reached = 0
+  local reached, before = 0, self.state.restored or {}
   for _, entry in ipairs(undo.entries) do
     if entry.curhead then
       local edit = self.edits[entry.seq]
@@ -416,7 +444,17 @@ function Lines:navigated()
         -- The tree still has the position from before the undo or redo.
         reached = undo.seq_cur == entry.seq and reached or entry.seq
         self.state = { rows = {}, by = self.known[1], old = reached <= self.saved }
-        self:find_shared()
+      end
+      if self.state.old then
+        -- Undoing an unrelated edit in another pane must not claim a line
+        -- restored earlier. Leave the stored state intact for future undo.
+        local state, restored = self.state, {}
+        for _, text in ipairs(self.text) do
+          if self.had[text] and not self.git[text] then
+            restored[text] = before[text] or self.source
+          end
+        end
+        self.state = { rows = state.rows, by = state.by, full = state.full, restored = restored }
       end
       return
     end
@@ -432,12 +470,13 @@ function Lines:convert(positions)
     rows = self.state.rows,
     by = self.source,
     full = not positions,
-    old = self.state.old,
+    restored = self.state.restored,
   }
   if positions then
     state.rows = {}
     for row in pairs(positions) do
-      state.rows[row] = { source = self.source, order = self.order }
+      state.rows[row] =
+        { source = self.source, order = self.order, supplied = self.order, copied = true }
     end
   end
   local undo, seq = vim.fn.undotree(self.buf), nil
@@ -461,20 +500,25 @@ end
 -- Undo can restore a line that a write removed from Git. It counts as new
 -- text from the comparison on screen, unless the index has its old encoding.
 function Lines:unrecorded(text)
-  if self.state.old and self.had[text] and not self.git[text] then
-    return { source = self.source, order = 0, git = self.had[text] }
+  local restored = self.state.restored and self.state.restored[text]
+  if restored and not self.git[text] then
+    return { source = restored, order = 0, git = self.had[text] }
   end
   -- The first comparison cannot have supplied text that it never contained.
-  local git = self.git[text] and not Lines.supplies(self.known[1], text)
+  local git = self.git[text] and not pane_words(self.known[1])[text]
   return { source = self.known[1], order = 0, git = git and self.encoding or nil }
 end
+
+---@class dotfiles.IndexHunk
+---@field counts table<string, integer>
+---@field copied? boolean At least one line came from the pane rather than being typed
 
 -- Count duplicates rather than guessing which copy Git already has. The
 -- latest additions are the pending ones.
 ---@param positions table<integer, string> Non-ASCII lines by zero-based row
 ---@param remaining table<string, integer> Occurrences beyond those in Git
 ---@param follow boolean Whether copies of Git's own lines can keep the index encoding
----@return table<dotfiles.IndexSource, table<string, integer>> sources
+---@return table<dotfiles.IndexSource, dotfiles.IndexHunk> sources
 ---@return dotfiles.IndexSource? latest The source of the most recent addition
 function Lines:pending(positions, remaining, follow)
   local found, sources = {}, {}
@@ -492,14 +536,12 @@ function Lines:pending(positions, remaining, follow)
     for i = 1, remaining[text] do
       local line = lines[i]
       if not (follow and line.git == self.encoding) then
-        local counts = sources[line.source] or {}
-        counts[text] = (counts[text] or 0) + 1
-        sources[line.source] = counts
-        if
-          not latest
-          or line.order > latest.order
-          or (line.order == latest.order and line.source == self.source)
-        then
+        local hunk = sources[line.source] or { counts = {} }
+        hunk.counts[text] = (hunk.counts[text] or 0) + 1
+        hunk.copied = hunk.copied or line.copied
+        sources[line.source] = hunk
+        -- Moving an older hunk cannot make its pane the last supplier.
+        if not latest or (line.supplied or 0) > (latest.supplied or 0) then
           latest = line
         end
       end

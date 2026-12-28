@@ -15,17 +15,19 @@ Set a plugin's path when it lives outside the usual lazy.nvim directory, for exa
 make test SPEC=tests/plenary/spec/project_detection_spec.lua NVIM=/path/to/nvim
 ```
 
-For staging changes, run all three suites. They use the real Diffview-plus writer in disposable Git repositories and compare the raw bytes in the index.
+For staging changes, run all four suites. They use the real Diffview-plus writer in disposable Git repositories and compare the raw bytes in the index.
 
 ```sh
 make test-nvim SPEC=tests/plenary/spec/diffview_write_spec.lua
 make test-nvim SPEC=tests/plenary/spec/diffview_history_spec.lua
 make test-nvim SPEC=tests/plenary/spec/diffview_source_spec.lua
+make test-nvim SPEC=tests/plenary/spec/diffview_mixed_spec.lua
 ```
 
 - `diffview_write_spec.lua` covers BOM restoration, [explicit CP932 selection](../doc/project-settings.md#staging-with-diffview), literal filenames, file modes and line endings under `core.autocrlf=input` and `true`.
 - `diffview_history_spec.lua` covers undo and redo across writes, short and disabled undo histories, complete transfers and changes to Git conversion rules.
 - `diffview_source_spec.lua` covers which pane supplied each pending line after moves, duplicates, filters, corrected slips and comparison switches.
+- `diffview_mixed_spec.lua` covers UTF-8 and CP932 comparisons, including identical lines from different panes, partial conversions, changes to the working file and undo after staging a deletion.
 - `git_diffview_codelens_spec.lua` covers display, merge conflicts and buffer selection. It uses a directory junction on Windows and a directory symlink on macOS and Linux.
 
 The full runner starts each spec in its own process. The staging suites make many Git calls. On native Windows each staging suite has a six-minute limit and the hook suite has 90 seconds. The default limit is 50 seconds per file.

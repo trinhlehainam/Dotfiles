@@ -98,6 +98,19 @@ function M.new()
     return cp932
   end
 
+  -- Start a fresh undo block, just as returning to the editor would.
+  function diff.edit(first, last, lines)
+    vim.bo[diff.index].undolevels = vim.bo[diff.index].undolevels
+    api.nvim_buf_set_lines(diff.index, first, last, false, lines)
+  end
+
+  function diff.normal(command)
+    vim.bo[diff.index].undolevels = vim.bo[diff.index].undolevels
+    api.nvim_buf_call(diff.index, function()
+      vim.cmd('silent normal! ' .. vim.keycode(command))
+    end)
+  end
+
   function diff.navigate(command)
     api.nvim_buf_call(diff.index, function()
       vim.cmd('silent ' .. command)
