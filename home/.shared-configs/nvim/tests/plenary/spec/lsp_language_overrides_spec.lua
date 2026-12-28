@@ -48,6 +48,80 @@ describe('Markdown Oxide in plain projects and Obsidian vaults', function()
   end
 end)
 
+describe('PowerShell Editor Services', function()
+  local common = require('utils.common')
+  local windows, executable, list_uis = common.IS_WINDOWS, vim.fn.executable, vim.api.nvim_list_uis
+  local language, plugin = package.loaded['configs.lsp.powershell'], package.loaded.powershell
+  local rpc_start = vim.lsp.rpc.start
+
+  after_each(function()
+    common.IS_WINDOWS, vim.fn.executable, vim.api.nvim_list_uis = windows, executable, list_uis
+    package.loaded['configs.lsp.powershell'], package.loaded.powershell = language, plugin
+    vim.lsp.rpc.start = rpc_start
+  end)
+
+  local function load_language(is_windows, ui, pwsh)
+    common.IS_WINDOWS = is_windows
+    vim.fn.executable = function(cmd)
+      return (cmd == 'powershell' or (cmd == 'pwsh' and pwsh)) and 1 or 0
+    end
+    vim.api.nvim_list_uis = function()
+      return ui and { {} } or {}
+    end
+    package.loaded['configs.lsp.powershell'] = nil
+    return require('configs.lsp.powershell')
+  end
+
+  it('isolates headless sessions from the Windows console with either shell', function()
+    local command
+    vim.lsp.rpc.start = function(cmd)
+      command = cmd
+    end
+    local sessions = {}
+    for _, pwsh in ipairs({ true, false }) do
+      local ps = load_language(true, false, pwsh)
+      assert.is_nil(ps.on_ready)
+      assert.same({ 'powershell-editor-services' }, ps.server_tools.powershell_es)
+      ps.servers.powershell_es.cmd({})
+      assert.equals(pwsh and 'pwsh' or 'powershell', command[1])
+      assert.is_true(vim.tbl_contains(command, '-Stdio'))
+      local index = vim.fn.index(command, '-SessionDetailsPath')
+      assert.is_true(index >= 0)
+      local session = command[index + 2] -- index() is zero-based, followed by the path.
+      assert.equals(vim.fs.dirname(vim.fn.tempname()), vim.fs.dirname(session))
+      assert.is_nil(sessions[session])
+      sessions[session] = true
+    end
+  end)
+
+  it('keeps the interactive console when Windows has a UI', function()
+    local shell, attached
+    package.loaded.powershell = {
+      setup = function(opts)
+        shell = opts.shell
+      end,
+      initialize_or_attach = function(buf)
+        attached = buf
+      end,
+    }
+    local ps = load_language(true, true, false)
+    assert.is_nil(ps.servers)
+    require('plugins.powershell').config()
+    ps.on_ready(42)
+    assert.equals('powershell', shell)
+    assert.equals(42, attached)
+  end)
+
+  it('requires pwsh on Unix and keeps its terminal support', function()
+    local unavailable = load_language(false, false, false)
+    assert.is_nil(unavailable.tools)
+    assert.same({ 'powershell' }, unavailable.parsers)
+    local ps = load_language(false, false, true)
+    assert.is_nil(ps.servers)
+    assert.is_function(ps.on_ready)
+  end)
+end)
+
 describe('Ansible validation with Ansible installed', function()
   local common = require('utils.common')
   local executable, is_windows = vim.fn.executable, common.IS_WINDOWS

@@ -1,5 +1,7 @@
 vim.filetype.add({
+  extension = { log = 'log' }, -- Neovim ships the syntax but leaves plain .log files undetected.
   pattern = {
+    ['.*_log'] = 'log',
     ['.*/dot_.*'] = function(path, bufnr)
       -- Keep template detection on the original name (dot_env.tmpl, not .env.tmpl).
       if path:match('%.tmpl$') then

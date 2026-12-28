@@ -7,6 +7,8 @@ describe('language installation', function()
     'features.language_install',
     'configs.lsp',
     'rustaceanvim.lsp',
+    'rustaceanvim.cargo',
+    'features.rust_workspace',
   }
   local original_enable, original_notify
 
@@ -211,7 +213,7 @@ describe('language installation', function()
     assert.equals(1, enabled.intelephense)
   end)
 
-  it('starts bashls after ShellCheck is ready and before shellharden finishes', function()
+  it('starts bashls after ShellCheck is ready', function()
     languages = { require('configs.lsp.bash') }
     state.seed('bash-language-server')
     setup()
@@ -221,9 +223,6 @@ describe('language installation', function()
     drain()
     assert.is_nil(enabled.bashls)
     state.finish('shellcheck', true)
-    drain()
-    assert.equals(1, enabled.bashls)
-    state.finish('shellharden', true)
     drain()
     assert.equals(1, enabled.bashls)
   end)
@@ -292,6 +291,11 @@ describe('language installation', function()
 
   it('starts Rust only for named file buffers, preserving the plugin default', function()
     local starts = {}
+    package.loaded['rustaceanvim.cargo'] = {
+      get_config_root_dir = function(_, _, callback)
+        callback(nil)
+      end,
+    }
     package.loaded['rustaceanvim.lsp'] = {
       start = function(buf)
         starts[#starts + 1] = buf or 0
@@ -307,6 +311,45 @@ describe('language installation', function()
     vim.api.nvim_buf_set_name(named, vim.fn.tempname() .. '.rs')
     drain()
     assert.same({ named }, starts)
+  end)
+
+  it('discovers Cargo once for new files and discards stale asynchronous results', function()
+    local root = vim.fn.tempname()
+    roots[#roots + 1] = root
+    vim.fn.mkdir(root, 'p')
+    root = assert(vim.uv.fs_realpath(root)) -- Buffer names are resolved, and /var is a link on macOS.
+    local workspace = require('features.rust_workspace')
+    local pending, started = {}, {}
+    package.loaded['rustaceanvim.cargo'] = {
+      get_config_root_dir = function(_, path, callback)
+        assert.equals(vim.fs.normalize(root), vim.fs.normalize(path))
+        pending[#pending + 1] = callback
+      end,
+    }
+    package.loaded['rustaceanvim.lsp'] = {
+      start = function(buf)
+        local file = vim.api.nvim_buf_get_name(buf)
+        started[buf] = workspace.root_dir(file, function()
+          error('unexpected synchronous Cargo lookup')
+        end)
+      end,
+    }
+    local function open(name)
+      local buf = buffer('rust')
+      vim.api.nvim_buf_set_name(buf, root .. '/' .. name .. '.rs')
+      workspace.start(buf)
+      return buf
+    end
+    local first, renamed, changed, deleted =
+      open('first'), open('second'), open('third'), open('fourth')
+    vim.api.nvim_buf_set_name(renamed, root .. '/other.rs')
+    vim.bo[changed].filetype = 'text'
+    vim.api.nvim_buf_delete(deleted, { force = true })
+    assert.equals(4, #pending)
+    for _, finish in ipairs(pending) do
+      finish(root)
+    end
+    assert.same({ [first] = root }, started)
   end)
 
   for _, extension in ipairs({ 'cs', 'razor', 'cshtml' }) do
