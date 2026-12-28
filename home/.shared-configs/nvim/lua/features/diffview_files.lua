@@ -67,22 +67,31 @@ local histories = {}
 ---@field base? integer Read-only commit pane opposite a staged change
 
 -- During a layout change the main window may still show the previous file.
--- bufnr() resolves file identity (including symlinks) but can also match a
--- pattern. Verify its candidate rather than scanning every loaded buffer.
-local function working_buffer(file)
-  local path = vim.fs.joinpath(file.toplevel, file.path)
-  local buf = vim.fn.bufnr(path)
-  if buf < 1 or not api.nvim_buf_is_loaded(buf) or vim.bo[buf].buftype ~= '' then
-    return
+local function shows_file(buf, path)
+  if not api.nvim_buf_is_loaded(buf) or vim.bo[buf].buftype ~= '' then
+    return false
   end
   local name = api.nvim_buf_get_name(buf)
   if name == path or vim.fs.normalize(name, { expand_env = false }) == path then
-    return buf
+    return true
   end
   local real = vim.uv.fs_realpath(path)
-  if real and vim.uv.fs_realpath(name) == real then
-    return buf
+  return real ~= nil and vim.uv.fs_realpath(name) == real
+end
+
+-- bufnr() resolves file identity (including symlinks) but reads a name like
+-- [1].txt as a pattern. Check the other buffers only if it found another file.
+local function working_buffer(file)
+  local path = vim.fs.joinpath(file.toplevel, file.path)
+  local found = vim.fn.bufnr(path)
+  if found < 1 then
+    return
+  elseif shows_file(found, path) then
+    return found
   end
+  return vim.iter(api.nvim_list_bufs()):find(function(buf)
+    return shows_file(buf, path)
+  end)
 end
 
 -- A cached diff restores from the commit, even if the working copy happens
@@ -376,12 +385,13 @@ local function select_cp932(bufnr)
       error(problem, 0)
     end
   end
-  if decoded then
-    reset_index(bufnr, -1, vim.split(decoded, '\n', { plain = true }))
-  end
+  -- Undo must not bring back text from the earlier reading.
+  local text = vim.split(decoded or buffer_text(bufnr), '\n', { plain = true })
+  reset_index(bufnr, -1, text)
   file.encoding = 'cp932'
   file.explicit_cp932 = true
   file.source, file.fenc = source_buffer(file)
+  histories[bufnr].lines:staged(text, file.encoding)
   histories[bufnr].lines:show(file.base, file.fenc, file.source)
   bo.fileencoding = file.encoding
   vim.b[bufnr].diffview_index = file
@@ -414,24 +424,24 @@ end
 
 -- Match the pending non-ASCII lines to the comparisons they came from.
 ---@return table<dotfiles.IndexSource, table<string, integer>>? sources Nil if no text was added
----@return dotfiles.IndexSource? edited Comparison behind the last edit in that case
----@return boolean? converted Whether that edit matched the whole source
+---@return dotfiles.IndexSource? latest Comparison behind the latest addition, or else the last edit
+---@return boolean? converted Whether that edit matched the whole source without adding text
 local function pending_sources(bufnr, file, staged)
   local lines = histories[bufnr].lines
   local positions = {}
   local remaining = line_counts(staged, positions)
-  if not next(remaining) then
-    return {}
-  end
   if file.encoding ~= 'ascii' then
     local staged_lines = vim.split(index_text(file), '\n', { plain = true })
-    lines:staged(staged_lines)
+    lines:staged(staged_lines, file.encoding)
     for _, line in ipairs(staged_lines) do
       local count = remaining[line]
       if count then
         remaining[line] = count > 1 and count - 1 or nil
       end
     end
+  end
+  if not next(positions) then
+    return {}
   end
   -- Only an edit can complete a match. Visiting a similar pane cannot.
   local pane, encoding = source_buffer(file)
@@ -444,7 +454,7 @@ local function pending_sources(bufnr, file, staged)
     return nil, lines.state.by, lines.state.full
   end
   local follow = file.encoding ~= 'ascii'
-  local sources = lines:pending(positions, remaining, follow)
+  local sources, latest = lines:pending(positions, remaining, follow)
   local fresh = sources[lines.source]
   local carried = false
   for source in pairs(sources) do
@@ -461,65 +471,73 @@ local function pending_sources(bufnr, file, staged)
     and (encoding == '' or encoding == 'utf-8' or is_sjis(encoding))
   then
     lines:convert(positions)
-    sources = lines:pending(positions, remaining, follow)
+    sources, latest = lines:pending(positions, remaining, follow)
   end
-  return sources
+  return sources, latest
+end
+
+---@return integer buf
+---@return string? encoding
+local function check_source(file, hunk, lines, managed)
+  local buf, encoding = source_buffer(file, hunk)
+  if not buf then
+    error('Diffview lost the original comparison. Undo the pending edits and copy again.', 0)
+  end
+  if file.explicit_cp932 then
+    local problem = cp932_source_error(hunk, buf, encoding)
+    if problem then
+      error(problem .. ' Undo index edits and run :DiffviewIndexCP932 before copying again.', 0)
+    end
+  end
+  -- Reloading a misread file does not repair text already copied. A real
+  -- conversion can still be staged when the source contains those lines.
+  if not managed and is_sjis(hunk.fenc) ~= is_sjis(encoding) then
+    local current = line_counts(buffer_text(buf))
+    for line, count in pairs(lines) do
+      if (current[line] or 0) < count then
+        error('Diffview source reading changed. Check the working pane, undo and copy again.', 0)
+      end
+    end
+  end
+  return buf, encoding
 end
 
 local function write_source(bufnr, file, staged, managed)
   if not vim.bo[bufnr].modified then
     error('Diffview has no pending changes. Check the index before retrying.', 0)
   end
-  local sources, edited, converted = pending_sources(bufnr, file, staged)
+  local sources, latest, converted = pending_sources(bufnr, file, staged)
   if not sources then
-    edited = assert(edited)
-    local buf, encoding = source_buffer(file, edited)
+    latest = assert(latest)
+    local buf, encoding = source_buffer(file, latest)
     local text
-    if converted and not managed then
+    if not managed then
       text = buf and buffer_text(buf)
-      if text ~= staged then
+      if text ~= staged and converted then
         error('Diffview source changed. Check the source pane, undo and copy again.', 0)
+      elseif text ~= staged then
+        return -- Moved lines keep their encoding without a full match.
       end
     end
-    return buf, encoding, edited.base, text
+    return buf, encoding, latest.base, text
   end
-  local source, fenc, base
+  if not latest then
+    return
+  end
+  -- Several comparisons can agree on the encoding. Only the one that supplied
+  -- the latest text can prove that the pane is a complete copy.
+  local source, fenc = check_source(file, latest, sources[latest], managed)
   for hunk, lines in pairs(sources) do
-    local buf, encoding = source_buffer(file, hunk)
-    if not buf then
-      error('Diffview lost the original comparison. Undo the pending edits and copy again.', 0)
-    end
-    if file.explicit_cp932 then
-      local problem = cp932_source_error(hunk, buf, encoding)
-      if problem then
-        error(problem .. ' Undo index edits and run :DiffviewIndexCP932 before copying again.', 0)
-      end
-    end
-    -- Reloading a misread file does not repair text already copied. A real
-    -- conversion can still be staged when the source contains those lines.
-    if not managed and is_sjis(hunk.fenc) ~= is_sjis(encoding) then
-      local current = line_counts(buffer_text(buf))
-      for line, count in pairs(lines) do
-        if (current[line] or 0) < count then
-          error('Diffview source reading changed. Check the working pane, undo and copy again.', 0)
-        end
-      end
-    end
-    if
-      source
-      and not managed
-      and not file.explicit_cp932
-      and is_sjis(encoding) ~= is_sjis(fenc)
-    then
+    local _, encoding = check_source(file, hunk, lines, managed)
+    if not managed and not file.explicit_cp932 and is_sjis(encoding) ~= is_sjis(fenc) then
       error(
         'Diffview cannot combine these hunks. Keep only the first hunk to stage it.'
           .. ' To stage both, save the file in one encoding and stage it from the file panel.',
         0
       )
     end
-    source, fenc, base = buf, encoding, hunk.base
   end
-  return source, fenc, base
+  return source, fenc, latest.base
 end
 
 local function check_conversion(bufnr, file, encoding, staged, source_text, reference)
@@ -569,7 +587,7 @@ end
 -- both cases because undo numbers alone do not uniquely identify it.
 local function previous_version(history, seq, staged)
   local from = history.from_seq
-  local parent = from and seq < from and parent_version(history.parents, from)
+  local parent = from and seq <= from and parent_version(history.parents, from)
   local written = history.written[seq]
   if not (parent or written) then
     return
@@ -627,7 +645,9 @@ local function set_encoding(bufnr, file, writing)
       error('Git working-tree-encoding changed. Reopen the diff before staging.', 0)
     end
     local text
-    if staged and (history.lines.text or file.explicit_cp932 or not unchanged) then
+    -- A different encoding beside the index needs proof of each line's source.
+    local differs = source and saved ~= 'ascii' and is_sjis(fenc) ~= (saved == 'cp932')
+    if staged and (history.lines.text or file.explicit_cp932 or differs or not unchanged) then
       source, fenc, reference, text = write_source(bufnr, file, staged, managed)
     end
     local cp932 = saved == 'cp932'
@@ -716,6 +736,9 @@ local function load_index(bufnr, file)
   end
   assert(exact, 'Diffview cannot round-trip the original CP932 bytes. Staging is disabled.')
   watch_index(bufnr, staged_version(encoding, text))
+  if encoding ~= 'ascii' then
+    histories[bufnr].lines:staged(vim.split(text, '\n', { plain = true }), encoding)
+  end
   set_encoding(bufnr, file, false)
   api.nvim_buf_create_user_command(bufnr, 'DiffviewIndexCP932', function()
     try_selection(select_cp932, bufnr)
@@ -779,8 +802,12 @@ local function guard_write(adapter)
           prune_history(bufnr)
         end
       end
-      file.source, file.fenc = source_buffer(file)
-      history.lines:show(file.base, file.fenc, file.source)
+      local source, fenc = source_buffer(file)
+      file.source, file.fenc = source or -1, fenc
+      history.lines:written(seq, encoding, function(line_source)
+        return is_sjis(line_source.fenc) == (encoding == 'cp932')
+      end)
+      history.lines:show(file.base, fenc, source)
       vim.b[bufnr].diffview_index = file
     end
     return result

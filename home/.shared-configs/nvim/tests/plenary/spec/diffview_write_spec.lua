@@ -344,6 +344,26 @@ describe('Diffview index writes', function()
     assert.equals('¢\n', diff.stage())
   end)
 
+  it('does not undo to an earlier reading after CP932 is selected', function()
+    local bytes = '\206\169' -- Omega in UTF-8, two halfwidth letters in CP932.
+    vim.bo[diff.working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'old' })
+    diff.load_index(bytes .. '\nold\n', { bytes, 'old' })
+    local function select_and_undo()
+      local lines = api.nvim_buf_get_lines(diff.index, 0, -1, false)
+      select_cp932()
+      diff.navigate('undo')
+      assert.same(lines, api.nvim_buf_get_lines(diff.index, 0, -1, false))
+    end
+    -- The index now has no Japanese text, then CP932 text.
+    assert.equals('old\n', diff.stage({ 'old' }))
+    select_and_undo()
+    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    assert.equals(cp932 .. '\nold\n', diff.stage({ '日本', 'old' }))
+    select_and_undo()
+    assert.equals(cp932 .. '\nold\n', diff.stage())
+  end)
+
   it('respects Git working-tree-encoding even if the CP932 reading also matches', function()
     local bytes = '\194\162'
     diff.load_index(bytes .. '\nold\n', { bytes, 'old' })
@@ -386,6 +406,19 @@ describe('Diffview index writes', function()
     )
     assert.matches('^100755 ', diff.git('ls-files', '--stage', '1.txt'))
     assert.equals('other\n', diff.git('show', ':1.txt'))
+  end)
+
+  it('finds a working file whose name also matches another open file', function()
+    diff.path = '[1].txt'
+    local other = api.nvim_create_buf(true, false)
+    api.nvim_buf_set_name(other, diff.repo .. '/1.txt')
+    vim.bo[diff.working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'rest' })
+    diff.load_index('old\nrest\n', { 'old', 'rest' })
+    local ok, staged = pcall(diff.stage, { '日本', 'rest' })
+    api.nvim_buf_delete(other, { force = true })
+    assert.is_true(ok, staged)
+    assert.equals(vim.iconv('日本', 'utf-8', 'cp932') .. '\nrest\n', staged)
   end)
 
   it('writes a filename starting with a dash', function()
