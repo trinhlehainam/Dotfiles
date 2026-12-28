@@ -12,21 +12,10 @@ describe('Diffview mixed encodings', function()
     diff.close()
   end)
 
-  local function cp932(text)
-    return assert(vim.iconv(text, 'utf-8', 'cp932'))
-  end
+  local cp932 = fixture.cp932
 
   local function identity(text)
     return text
-  end
-
-  local function refuses(message)
-    local original = diff.git('show', ':' .. diff.path)
-    local ok, err = pcall(diff.stage)
-    assert.is_false(ok)
-    assert.matches(message, err)
-    assert.equals(original, diff.git('show', ':' .. diff.path))
-    assert.is_true(vim.bo[diff.index].modified)
   end
 
   -- Both comparisons agree on the encoding. Only one matches the whole pane.
@@ -45,146 +34,8 @@ describe('Diffview mixed encodings', function()
       diff.edit(1, 2, { '日本' })
       diff.show_comparison(older == 'working' and diff.base or nil)
       diff.edit(2, 3, { '東京' })
-      refuses('partial change')
+      diff.refuses('partial change')
     end)
-  end
-
-  it(
-    'refuses a commit copy redone after a switch and duplicated beside the line from Git',
-    function()
-      local japanese = cp932('日本')
-      vim.bo[diff.working].fileencoding = 'utf-8'
-      api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'working' })
-      diff.load_index('日本\nrest\n', { '日本', 'rest' }, { japanese, 'head' })
-      diff.edit(0, 0, { '日本' })
-      diff.navigate('undo')
-      diff.show_comparison()
-      diff.navigate('redo')
-      diff.normal('1Gyyp')
-      diff.normal('3Gdd')
-      refuses('partial change')
-    end
-  )
-
-  it('refuses two commit copies after the matching line from Git is removed', function()
-    local japanese = cp932('日本')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'working' })
-    diff.load_index('日本\nrest\n', { '日本', 'rest' }, { japanese, 'head' })
-    diff.edit(0, 0, { '日本' })
-    diff.show_comparison()
-    diff.normal('1Gyyp')
-    diff.normal('3Gdd')
-    refuses('partial change')
-  end)
-
-  it('refuses a duplicate when the working file supplies it in another encoding', function()
-    local japanese = cp932('日本')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'old', '日本', 'footer' })
-    diff.load_index(japanese .. '\nold\n', { japanese, 'old' })
-    diff.edit(2, 2, { '日本' })
-    refuses('partial change')
-  end)
-
-  it('duplicates a line from Git restored by undo after a comparison switch', function()
-    local japanese = cp932('日本')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '追加', 'new' })
-    diff.load_index(japanese .. '\nold\n', { japanese, 'old' })
-    diff.normal('1Gdd')
-    diff.prepare_index({ '別', 'head' })
-    diff.navigate('undo')
-    diff.normal('1Gyyp')
-    assert.equals(japanese .. '\n' .. japanese .. '\nold\n', diff.stage())
-  end)
-
-  it('duplicates the nearest of two copies from different panes', function()
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'new' })
-    diff.load_index('one\ntwo\n', { 'one', 'two' }, { cp932('日本'), 'head' })
-    diff.edit(0, 1, { '日本' })
-    diff.show_comparison()
-    diff.edit(1, 2, { '日本' })
-    diff.show_comparison(diff.base)
-    api.nvim_buf_set_lines(diff.working, 0, 1, false, { 'edited' })
-    diff.show_comparison()
-    diff.normal('2Gyyp')
-    diff.normal('1Gdd')
-    assert.equals('日本\n日本\n', diff.stage())
-  end)
-
-  it('duplicates a line that was staged before its commit pane closed', function()
-    local japanese = cp932('日本')
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'work' })
-    diff.load_index('old\nrest\n', { 'old', 'rest' }, { japanese, 'rest' })
-    diff.edit(0, 1, { '日本' })
-    diff.show_comparison()
-    assert.equals(japanese .. '\nrest\n', diff.stage())
-    api.nvim_buf_delete(diff.base, { unload = true })
-    diff.show_comparison()
-    diff.normal('1Gyyp')
-    assert.equals(japanese .. '\n' .. japanese .. '\nrest\n', diff.stage())
-  end)
-
-  it('follows a commit copy when the original is removed before switching', function()
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'work', 'other' })
-    local original = cp932('日本')
-    diff.load_index(original .. '\nold\n', { original, 'old' }, { 'head', '日本' })
-    diff.edit(1, 2, { '日本' })
-    diff.edit(0, 1, { 'head' })
-    diff.show_comparison()
-    diff.edit(0, 1, { 'work' })
-    diff.normal('2Gyyp')
-    refuses('partial change')
-  end)
-
-  it('duplicates a Git line after discarding the matching commit hunk', function()
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'work', 'other' })
-    diff.load_index('日本\nold\n', { '日本', 'old' }, { cp932('日本'), 'head' })
-    diff.edit(1, 1, { '日本' })
-    diff.show_comparison()
-    diff.edit(1, 2, { 'other' })
-    diff.normal('1Gyyp')
-    assert.equals('日本\n日本\nother\nold\n', diff.stage())
-  end)
-
-  it('refuses a commit copy duplicated after removing the matching Git line', function()
-    vim.bo[diff.working].fileencoding = 'utf-8'
-    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'work' })
-    diff.load_index('日本\nold\n', { '日本', 'old' }, { cp932('日本'), 'head' })
-    diff.edit(0, 0, { '日本' })
-    diff.show_comparison()
-    diff.normal('2Gdd')
-    diff.normal('1Gyyp')
-    refuses('partial change')
-  end)
-
-  for _, case in ipairs({
-    { sort = 'sort', remove = 2, expected = 'end\n' .. cp932('日本') .. '\n' },
-    { sort = 'sort', remove = 3, expected = 'end\n日本\n' },
-    { sort = 'sort!', remove = 1, expected = '日本\nend\n' },
-    { sort = 'sort!', remove = 2, expected = cp932('日本') .. '\nend\n' },
-    { sort = '1,2sort!', remove = 2, expected = cp932('日本') .. '\nend\n' },
-  }) do
-    it(
-      'tracks equal lines through :' .. case.sort .. ' and deletion of row ' .. case.remove,
-      function()
-        vim.bo[diff.working].fileencoding = 'utf-8'
-        api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'working' })
-        diff.load_index('end\n', { 'end' }, { cp932('日本'), 'head' })
-        diff.edit(0, 0, { '日本' })
-        diff.show_comparison()
-        diff.edit(0, 0, { '日本' })
-        -- The working copy comes first. A reverse sort swaps the equal lines.
-        diff.navigate(case.sort)
-        diff.navigate(case.remove .. 'delete')
-        assert.equals(case.expected, diff.stage())
-      end
-    )
   end
 
   it('does not treat a cut and paste as a new transfer from the older pane', function()
@@ -201,7 +52,7 @@ describe('Diffview mixed encodings', function()
       { '日本', '大阪', '東京', 'end' },
       api.nvim_buf_get_lines(diff.index, 0, -1, false)
     )
-    refuses('cannot convert a partial change')
+    diff.refuses('cannot convert a partial change')
   end)
 
   for _, switch in ipairs({ false, true }) do
@@ -223,7 +74,7 @@ describe('Diffview mixed encodings', function()
       if switch then
         diff.show_comparison(diff.base)
       end
-      refuses('cannot convert a partial change')
+      diff.refuses('cannot convert a partial change')
     end)
   end
 
@@ -251,7 +102,7 @@ describe('Diffview mixed encodings', function()
       diff.edit(1, 1, { '大阪' })
       diff.show_comparison(pane == 'commit' and diff.base or nil)
       diff.normal('Go漢字')
-      refuses('cannot combine')
+      diff.refuses('cannot combine')
     end)
   end
 
@@ -286,7 +137,7 @@ describe('Diffview mixed encodings', function()
     diff.show_comparison(diff.base)
     diff.edit(2, 2, { '京都' })
     diff.show_comparison()
-    refuses('source changed')
+    diff.refuses('source changed')
   end)
 
   it('keeps a complete replacement undone before a switch and redone after it', function()
@@ -420,7 +271,7 @@ describe('Diffview mixed encodings', function()
     diff.navigate('undo')
     diff.show_comparison()
     diff.edit(1, 2, { 'edited' })
-    refuses('cannot convert a partial change')
+    diff.refuses('cannot convert a partial change')
   end)
 
   -- With 'undolevels' at 0, a second u redoes the change.

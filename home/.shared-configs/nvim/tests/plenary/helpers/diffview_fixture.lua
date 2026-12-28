@@ -3,6 +3,10 @@
 local api = vim.api
 local M = {}
 
+function M.cp932(text)
+  return assert(vim.iconv(text, 'utf-8', 'cp932'))
+end
+
 function M.new()
   local original_rtp = vim.o.runtimepath
   local plugin = vim.env.DIFFVIEW_DIR or (vim.fn.stdpath('data') .. '/lazy/diffview-plus.nvim')
@@ -86,9 +90,19 @@ function M.new()
     return diff.git('show', ':' .. diff.path)
   end
 
+  -- A refused write must preserve both the Git index and the pending edits.
+  function diff.refuses(message)
+    local original = diff.git('show', ':' .. diff.path)
+    local ok, err = pcall(diff.stage)
+    assert.is_false(ok)
+    assert.matches(message, err)
+    assert.equals(original, diff.git('show', ':' .. diff.path))
+    assert.is_true(vim.bo[diff.index].modified)
+  end
+
   -- Copy a CP932 commit hunk, then show the UTF-8 working file.
   function diff.copy_commit_hunk(levels)
-    local cp932 = vim.iconv('日本', 'utf-8', 'cp932')
+    local cp932 = M.cp932('日本')
     vim.bo[diff.working].fileencoding = 'utf-8'
     api.nvim_buf_set_lines(diff.working, 0, -1, false, { '追加', 'rest' })
     diff.load_index('rest\n', { 'rest' }, { cp932, 'rest' })

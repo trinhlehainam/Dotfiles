@@ -61,8 +61,11 @@ A pending hunk keeps its source when you switch comparisons, even with undo disa
 Identical lines can have different encodings. The copy you keep matters.
 
 - If the pane on screen contains a line you type, paste or duplicate, Diffview treats it as a transfer from that pane. It can refuse the write even if Git already has the same text.
-- Otherwise, a whole line copied within the index keeps its source when pasted before switching or writing. Diffview uses the cut line or the nearest matching copy. If several copies look alike, review the staged diff before committing.
-- Moving a line with `:move`, sorting with `:sort` or `:sort!`, or correcting a typing slip preserves its source. A change such as indenting it uses the comparison on screen.
+- Otherwise, a whole line copied within the index keeps its source when pasted before switching or writing. Diffview uses the cut line or the copy nearest the pasted block. If two copies are equally close, it uses the one above the block.
+- Moving a line with `:move` or correcting a typing slip preserves its source. A change such as indenting it uses the comparison on screen.
+- A sort preserves the source of distinct lines, even when `:sort u` removes duplicates elsewhere. For identical lines, `:sort n` and `:sort!` can produce the same text with the copies in opposite order. If the choice could change the staged encoding, Diffview refuses the write and keeps your edits.
+
+To recover, undo back to before the sort, remove the unwanted copies, then sort again. With undo disabled, delete all copies of the ambiguous line and copy it again from the intended pane. Check `git diff --cached` after writing.
 
 If undo leaves the text unchanged, writing keeps the current index bytes. Returning to a previously staged version can restore its original encoding. If you undo a staged deletion and edit further, the restored line keeps the index encoding when it still matches. Otherwise the line follows the comparison visible when you restored it, even after another undo in a different view. Git conversion rules still apply.
 

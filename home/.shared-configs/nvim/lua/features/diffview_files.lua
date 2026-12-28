@@ -422,11 +422,39 @@ local function line_counts(text, positions)
   return counts
 end
 
+-- The sort direction is unknown. Check only copies that could have survived.
+-- Neither order should authorize a conversion of unrelated index lines.
+---@param possible dotfiles.IndexOrigins
+local function same_encoding(file, possible)
+  local cp932
+  if file.encoding ~= 'ascii' then
+    cp932 = is_sjis(file.encoding)
+  end
+  for origin in pairs(possible) do
+    local sjis
+    if type(origin) == 'string' then
+      sjis = is_sjis(origin) -- Git's copy
+    else
+      local buf, current = source_buffer(file, origin)
+      sjis = is_sjis(current)
+      if not buf or sjis ~= is_sjis(origin.fenc) then
+        return false
+      end
+    end
+    if cp932 ~= nil and cp932 ~= sjis then
+      return false
+    end
+    cp932 = sjis
+  end
+  return true
+end
+
 -- Match the pending non-ASCII lines to the comparisons they came from.
+---@param writing? boolean Report an ambiguous sort on write, never on a comparison switch
 ---@return table<dotfiles.IndexSource, dotfiles.IndexHunk>? sources Nil if no text was added
 ---@return dotfiles.IndexSource? latest Comparison behind the latest addition, or else the last edit
 ---@return boolean? converted Whether that edit matched the whole source without adding text
-local function pending_sources(bufnr, file, staged)
+local function pending_sources(bufnr, file, staged, writing)
   local lines = histories[bufnr].lines
   local positions = {}
   local remaining = line_counts(staged, positions)
@@ -454,7 +482,17 @@ local function pending_sources(bufnr, file, staged)
     return nil, lines.state.by, lines.state.full
   end
   local follow = file.encoding ~= 'ascii'
-  local sources, latest = lines:pending(positions, remaining, follow)
+  local sources, latest, possible = lines:pending(positions, remaining, follow)
+  if possible and not same_encoding(file, possible) then
+    if writing then
+      error(
+        'Diffview cannot tell identical lines apart after a sort. Undo the sort and remove'
+          .. ' the unwanted copy first, or delete all copies and copy from the intended pane.',
+        0
+      )
+    end
+    return sources, latest -- A comparison switch cannot settle which copy survived.
+  end
   local fresh = sources[lines.source]
   local carried = false
   for source in pairs(sources) do
@@ -526,7 +564,7 @@ local function write_source(bufnr, file, staged, managed)
   if not vim.bo[bufnr].modified then
     error('Diffview has no pending changes. Check the index before retrying.', 0)
   end
-  local sources, latest, converted = pending_sources(bufnr, file, staged)
+  local sources, latest, converted = pending_sources(bufnr, file, staged, true)
   if not sources then
     latest = assert(latest)
     local buf, encoding = source_buffer(file, latest)

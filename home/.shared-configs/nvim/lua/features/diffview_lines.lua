@@ -12,12 +12,15 @@ local api = vim.api
 ---@field words table<string, integer> Last tick each non-ASCII line was seen on this visit
 ---@field changed? boolean The pane changed during this visit
 
+---@alias dotfiles.IndexOrigins table<dotfiles.IndexSource|string, true> Pane or Git encoding
+
 ---@class dotfiles.IndexLine
 ---@field source dotfiles.IndexSource
 ---@field git? string Encoding of Git's own copy of the text
 ---@field order integer Higher for later additions
 ---@field supplied? integer When the comparison supplied the text, before any moves
 ---@field copied? boolean The source contained this text when it was added
+---@field origins? dotfiles.IndexOrigins Possible sources of identical lines after sorting
 ---@field was? {text: string, line?: dotfiles.IndexLine} The line before edits within it
 
 ---@class dotfiles.IndexState
@@ -190,13 +193,34 @@ function Lines:staged(text, encoding)
   end
 end
 
--- A line cut or copied within the index arrives as new text. It keeps its
--- former source if the comparison on screen never contained it.
----@param rows table<integer, dotfiles.IndexLine> Rows of the text already updated
----@param first integer
----@param last integer End of the new lines
+-- Scan outwards from the inserted block once, checking the left side
+-- first on a tie. Only remember positions for lines in the paste.
+local function nearest_rows(lines, first, added)
+  local nearest, missing = {}, 0
+  for _, text in ipairs(added) do
+    if nearest[text] == nil and not is_ascii(text) then
+      nearest[text], missing = false, missing + 1
+    end
+  end
+  local function visit(row)
+    local text = lines[row]
+    if nearest[text] == false then
+      nearest[text], missing = row, missing - 1
+    end
+  end
+  local left, right = first, first + #added + 1
+  while missing > 0 and (left > 0 or right <= #lines) do
+    visit(left)
+    visit(right)
+    left, right = left - 1, right + 1
+  end
+  return nearest
+end
+
+-- A line cut or copied within the index keeps its former source if the
+-- comparison on screen never contained it.
 ---@param replaced? dotfiles.IndexLine Identical line in the range being replaced
-function Lines:origin(text, rows, first, last, replaced)
+function Lines:origin(text, replaced)
   local seen = pane_words(self.source)[text]
   -- A copy of a Git line can outlive the same text in the working file.
   if seen and (seen == self.source.tick or not self.git[text]) then
@@ -211,18 +235,6 @@ function Lines:origin(text, rows, first, last, replaced)
   if cut and not cut.git then
     return cut
   end
-  -- Copies of the same text can differ. :copy and p usually put a new one
-  -- next to the line it came from.
-  local left, right = first, last + 1
-  while left > 0 or right <= #self.text do
-    if self.text[left] == text then
-      return self:owner(rows[left - 1], text)
-    elseif self.text[right] == text then
-      return self:owner(rows[right - 1], text)
-    end
-    left, right = left - 1, right + 1
-  end
-  return cut or { source = self.source }
 end
 
 -- Lines without an entry were in Git or came from the first comparison.
@@ -262,7 +274,7 @@ end
 ---@param new fun(text: string): dotfiles.IndexLine
 function Lines:edit_within(old, before, text, new)
   local was = old and old.was
-  if not is_ascii(before) and not (old and old.source == self.source) then
+  if not is_ascii(before) and (not old or old.source ~= self.source or old.origins) then
     was = { text = before, line = old }
   end
   local former = was
@@ -277,45 +289,104 @@ function Lines:edit_within(old, before, text, new)
   return line
 end
 
--- :sort reports one replacement with the same lines in another order.
+-- A sort reorders the same lines. With :sort u it also removes duplicates.
+-- In either case the lines kept their original text.
 local function reordered(removed, added)
-  local before, after = vim.list_slice(removed), vim.list_slice(added)
-  table.sort(before)
-  table.sort(after)
-  return vim.deep_equal(before, after)
+  if #added == 0 or #added > #removed then
+    return false
+  end
+  local counts, kept = {}, {}
+  for _, text in ipairs(removed) do
+    counts[text] = (counts[text] or 0) + 1
+  end
+  for _, text in ipairs(added) do
+    if not counts[text] or counts[text] == 0 then
+      return false
+    end
+    counts[text], kept[text] = counts[text] - 1, true
+  end
+  -- :sort iu can keep just one spelling of otherwise identical lines.
+  local folded
+  for text in pairs(counts) do
+    if not kept[text] then
+      if not folded then
+        folded = {}
+        for _, line in ipairs(added) do
+          folded[vim.fn.tolower(line)] = true
+        end
+      end
+      if not folded[vim.fn.tolower(text)] then
+        return false
+      end
+    end
+  end
+  return true
 end
 
--- :sort keeps equal lines in order and :sort! reverses them. For other
--- edits prefer the same position so a replacement cannot take a nearby line.
-local function pair_equal(removed, added, sorted)
-  local pairs_, unused = {}, {}
-  -- Only a reverse sort reports a change when every line is identical.
-  local reverse = sorted and #added > 1 and added[1] >= added[#added]
-  for n = 1, #removed do
-    local i = reverse and n or #removed + 1 - n
+-- :sort n and :sort! can report the same text with opposite copy order.
+-- :sort nu can also collapse several runs of the same line independently.
+-- Keep one set of possible sources per repeated line, shared by its copies.
+function Lines:sort_origins(first, text, offsets)
+  local possible = {}
+  for _, i in ipairs(offsets) do
+    local line = self:owner(self.state.rows[first + i - 1], text)
+    if line.origins then
+      for origin in pairs(line.origins) do
+        possible[origin] = true
+      end
+    else
+      possible[line.git or line.source] = true
+    end
+  end
+  if vim.tbl_count(possible) > 1 then
+    return possible
+  end
+end
+
+-- Prefer the same position for edits within a line. Sorts and filters
+-- can move equal lines across one another without saying which is which.
+function Lines:pair_equal(first, removed, added, sorted)
+  local equal, unused, choices = {}, {}, {}
+  for i = #removed, 1, -1 do
     local text = removed[i]
     if not sorted and added[i] == text then
-      pairs_[i] = i
+      equal[i] = i
     elseif not is_ascii(text) then
       unused[text] = unused[text] or {}
       table.insert(unused[text], i)
     end
   end
-  for i, text in ipairs(added) do
-    if not pairs_[i] and unused[text] then
-      pairs_[i] = table.remove(unused[text])
+  if sorted then
+    for text, offsets in pairs(unused) do
+      if #offsets > 1 then
+        choices[text] = self:sort_origins(first, text, offsets)
+      end
     end
   end
-  return pairs_
+  for i, text in ipairs(added) do
+    if not equal[i] and unused[text] then
+      equal[i] = table.remove(unused[text])
+    end
+  end
+  return equal, choices
+end
+
+function Lines:paired(first, text, index, choices)
+  local line = self.state.rows[first + index - 1]
+  if choices[text] then
+    return vim.tbl_extend('force', self:owner(line, text), { origins = choices[text] })
+  end
+  return line
 end
 
 ---@param whole boolean Complete lines were replaced, not characters within them
 function Lines:replace(rows, first, removed, added, whole)
   local old = self.state.rows
-  -- A replacement that brings other lines along is a copy of all of them.
-  local sorted = #removed == #added and (whole or #added > 1) and reordered(removed, added)
-  local copied = whole and not sorted
-  local equal, kept = copied and {} or pair_equal(removed, added, sorted), {}
+  local sorted = (whole or #added > 1) and reordered(removed, added)
+  local equal, choices, kept = {}, {}, {}
+  if sorted or not whole then
+    equal, choices = self:pair_equal(first, removed, added, sorted)
+  end
   for _, i in pairs(equal) do
     kept[i] = true
   end
@@ -327,12 +398,19 @@ function Lines:replace(rows, first, removed, added, whole)
       displaced[text] = self:owner(old[first + i - 1], text)
     end
   end
+  local nearest
   local function origin(text)
-    local from = self:origin(text, rows, first, first + #added, displaced[text])
+    local from = self:origin(text, displaced[text])
+    if not from then
+      nearest = nearest or nearest_rows(self.text, first, added)
+      local row = nearest[text]
+      from = row and self:owner(rows[row - 1], text) or self.cut[text] or { source = self.source }
+    end
     return {
       source = from.source,
       git = from.git,
       copied = from.copied,
+      origins = from.origins,
       order = self.order,
       supplied = from.supplied or (from.source == self.source and self.order or nil),
     }
@@ -340,7 +418,7 @@ function Lines:replace(rows, first, removed, added, whole)
   for i, text in ipairs(added) do
     local row = first + i - 1
     if equal[i] then
-      rows[row] = old[first + equal[i] - 1]
+      rows[row] = self:paired(first, text, equal[i], choices)
     elseif not is_ascii(text) then
       if whole or not removed[i] or kept[i] then
         rows[row] = origin(text)
@@ -353,10 +431,11 @@ end
 
 -- A deletion can finish a command that inserted the new lines first.
 function Lines:finish_insert(inserted, rows, first, removed)
-  local old = self.state.rows
   local target = inserted.first - (first < inserted.first and #removed or 0)
-  for i, j in pairs(pair_equal(removed, inserted.text)) do
-    rows[target + i - 1] = old[first + j - 1]
+  local sorted = not inserted.moving and reordered(removed, inserted.text)
+  local equal, choices = self:pair_equal(first, removed, inserted.text, sorted)
+  for i, j in pairs(equal) do
+    rows[target + i - 1] = self:paired(first, inserted.text[i], j, choices)
   end
 end
 
@@ -520,13 +599,22 @@ end
 ---@param follow boolean Whether copies of Git's own lines can keep the index encoding
 ---@return table<dotfiles.IndexSource, dotfiles.IndexHunk> sources
 ---@return dotfiles.IndexSource? latest The source of the most recent addition
+---@return dotfiles.IndexOrigins? possible Sources of pending lines a sort might have swapped
 function Lines:pending(positions, remaining, follow)
   local found, sources = {}, {}
-  local latest
+  local latest, possible
   for row, text in pairs(positions) do
     if remaining[text] then
       found[text] = found[text] or {}
-      table.insert(found[text], self.state.rows[row] or self:unrecorded(text))
+      local line = self.state.rows[row] or self:unrecorded(text)
+      -- Either order can place a copy from Git among the newest lines.
+      if line.origins then
+        possible = possible or {}
+        for origin in pairs(line.origins) do
+          possible[origin] = true
+        end
+      end
+      table.insert(found[text], line)
     end
   end
   for text, lines in pairs(found) do
@@ -547,7 +635,7 @@ function Lines:pending(positions, remaining, follow)
       end
     end
   end
-  return sources, latest and latest.source
+  return sources, latest and latest.source, possible
 end
 
 ---@param reachable table<integer, boolean>
