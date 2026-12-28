@@ -19,6 +19,18 @@ return {
     vim.list_extend(adapters, require('configs.lsp').get_neotest_adapters())
     require('neotest').setup({
       adapters = adapters,
+      discovery = {
+        -- A project's own tests/vendor can have a handwritten autoload.php.
+        -- Only skip it when Composer's generated loader is present too.
+        filter_dir = function(name, rel_path, root)
+          if name ~= 'vendor' then
+            return true
+          end
+          local dir = vim.fs.joinpath(root, rel_path)
+          return vim.fn.filereadable(vim.fs.joinpath(dir, 'autoload.php')) == 0
+            or vim.fn.filereadable(vim.fs.joinpath(dir, 'composer', 'autoload_real.php')) == 0
+        end,
+      },
     })
   end,
 }
