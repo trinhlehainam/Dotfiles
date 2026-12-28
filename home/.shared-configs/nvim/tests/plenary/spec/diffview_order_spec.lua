@@ -295,15 +295,134 @@ describe('Diffview copies and sorts', function()
     diff.refuses('identical lines')
   end)
 
-  it('accepts a complete pane that also supplied a distinct addition', function()
+  it('keeps CP932 after sorting lines typed beside ASCII-only panes', function()
+    vim.bo[diff.working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'work' })
+    diff.load_index(cp932('見出し\nend\n'), { cp932('見出し'), 'end' }, { 'head' })
+    diff.edit(0, 0, { '日本' })
+    diff.show_comparison()
+    diff.edit(0, 0, { '日本' })
+    diff.normal(':sort u<CR>')
+    assert.equals(cp932('end\n日本\n見出し\n'), diff.stage())
+  end)
+
+  local function with_header(commit_word)
     vim.bo[diff.working].fileencoding = 'cp932'
     api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'end', '日本', '東京', '見出し' })
+    diff.load_index('見出し\nend\n', { '見出し', 'end' }, { commit_word, 'head' })
+  end
+
+  for _, encoding in ipairs({ 'cp932', 'utf-8' }) do
+    it('accepts a later complete working transfer over a ' .. encoding .. ' copy', function()
+      with_header(encoding == 'cp932' and cp932('日本') or '日本')
+      diff.edit(0, 0, { '日本' })
+      diff.show_comparison()
+      -- Whichever copy survives, the working pane supplied 東京 last.
+      diff.edit(0, 0, { '東京', '日本' })
+      diff.normal(':sort u<CR>')
+      diff.show_comparison(diff.base)
+      assert.equals(cp932('end\n日本\n東京\n見出し\n'), diff.stage())
+    end)
+  end
+
+  it('rechecks Git rules when a newer commit copy may have survived', function()
+    with_header('日本')
+    local attributes = diff.repo .. '/.gitattributes'
+    vim.fn.writefile({ '*.txt working-tree-encoding=CP932' }, attributes)
+    diff.show_comparison()
+    diff.edit(0, 0, { '東京', '日本' })
+    diff.show_comparison(diff.base)
+    diff.edit(0, 0, { '日本' })
+    diff.show_comparison()
+    diff.normal(':sort u<CR>')
+    diff.show_comparison(diff.base)
+    vim.fn.delete(attributes)
+    diff.refuses('identical lines')
+    vim.fn.writefile({ '*.txt working-tree-encoding=CP932' }, attributes)
+    assert.equals('end\n日本\n東京\n見出し\n', diff.stage())
+  end)
+
+  it('keeps the index encoding when the complete working pane uses it', function()
+    vim.bo[diff.working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'end', '日本', '見出し' })
     diff.load_index('見出し\nend\n', { '見出し', 'end' }, { cp932('日本'), 'head' })
     diff.edit(0, 0, { '日本' })
     diff.show_comparison()
-    diff.edit(0, 0, { '東京', '日本' })
+    diff.edit(0, 0, { '日本' })
     diff.normal(':sort u<CR>')
-    assert.equals(cp932('end\n日本\n東京\n見出し\n'), diff.stage())
+    diff.show_comparison(diff.base)
+    assert.equals('end\n日本\n見出し\n', diff.stage())
+  end)
+
+  it('does not convert a header when a move completes a match with the older pane', function()
+    with_header(cp932('日本'))
+    diff.show_comparison()
+    diff.edit(0, 0, { '東京' })
+    diff.show_comparison(diff.base)
+    diff.edit(0, 0, { '日本' })
+    diff.show_comparison()
+    diff.navigate('4move 0 | 2move 2')
+    assert.same(
+      { 'end', '日本', '東京', '見出し' },
+      api.nvim_buf_get_lines(diff.index, 0, -1, false)
+    )
+    diff.refuses('partial change')
+  end)
+
+  -- The commit supplies each copy of 日本 and the working pane supplies
+  -- 東京. Only one pane matches the final text. The three-copy case
+  -- deletes one after sorting, so the final text has at most two copies.
+  local function sort_transfers(before, after, complete, visible)
+    local first, second = '2 日本', '3 東京'
+    local result = { first, second, '見出し' }
+    if before + after > 1 then
+      table.insert(result, 1, first)
+    end
+    vim.bo[diff.working].fileencoding = 'cp932'
+    local work = complete == 'working' and result or { second, 'working' }
+    local base = complete == 'commit' and result or { first, 'head' }
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, work)
+    diff.load_index('見出し\n', { '見出し' }, vim.tbl_map(cp932, base))
+    for _ = 1, before do
+      diff.edit(0, 0, { first })
+    end
+    diff.show_comparison()
+    diff.edit(0, 0, { second })
+    diff.show_comparison(diff.base)
+    for _ = 1, after do
+      diff.edit(-1, -1, { first })
+    end
+    if visible == 'working' then
+      diff.show_comparison()
+    end
+    diff.normal(':sort<CR>')
+    return cp932(table.concat(result, '\n') .. '\n')
+  end
+
+  it('counts the later commit transfer when both copies survive the sort', function()
+    local expected = sort_transfers(1, 1, 'commit', 'working')
+    assert.equals(expected, diff.stage())
+  end)
+
+  it('allows the latest working transfer when both older commit copies survive', function()
+    local expected = sort_transfers(2, 0, 'working', 'commit')
+    assert.equals(expected, diff.stage())
+  end)
+
+  it('refuses a conversion when only the older working pane matches', function()
+    sort_transfers(1, 1, 'working', 'working')
+    diff.refuses('identical lines')
+  end)
+
+  it('keeps a later transfer when two of three commit copies survive', function()
+    local expected = sort_transfers(1, 2, 'commit', 'working')
+    diff.normal('1Gdd')
+    assert.equals(expected, diff.stage())
+  end)
+
+  it('uses the last transfer even when distinct lines are sorted beside the other pane', function()
+    sort_transfers(1, 0, 'commit', 'commit')
+    diff.refuses('partial change')
   end)
 
   it('does not make a commit the last supplier when its older copy could have survived', function()
@@ -341,6 +460,17 @@ describe('Diffview copies and sorts', function()
       assert.equals('2 日本\n2 日本\n10 end\n', diff.stage())
     end)
   end
+
+  it('keeps a fresh addition when a second sort retains both copies', function()
+    git_copy()
+    diff.edit(0, 0, { '2 日本' })
+    diff.show_comparison()
+    diff.normal(':sort! n<CR>')
+    diff.normal('2Gdd')
+    diff.edit(0, 0, { '2 日本' })
+    diff.normal(':sort! n<CR>')
+    assert.equals('10 end\n2 日本\n2 日本\n', diff.stage())
+  end)
 
   it('still checks a sorted copy that could be newer than the line outside the range', function()
     git_copy()

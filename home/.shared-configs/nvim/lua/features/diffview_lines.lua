@@ -12,13 +12,25 @@ local api = vim.api
 ---@field words table<string, integer> Last tick each non-ASCII line was seen on this visit
 ---@field changed? boolean The pane changed during this visit
 
----@alias dotfiles.IndexOrigins table<dotfiles.IndexSource|string, true> Pane or Git encoding
+---@class dotfiles.IndexOrigin
+---@field last integer Latest possible transfer from this pane
+---@field copied? boolean A line may have been copied from the pane
+
+---@alias dotfiles.IndexOrigins table<dotfiles.IndexSource|string, dotfiles.IndexOrigin> Pane or Git encoding
+
+---@class dotfiles.IndexGroup
+---@field newest integer Latest possible insertion order
+---@field transfers dotfiles.IndexLine[] Original copies, oldest transfer first
+
+---@class dotfiles.IndexCandidates
+---@field origins dotfiles.IndexOrigins
+---@field last integer Earliest possible time of the latest pending transfer
 
 ---@class dotfiles.IndexLine
 ---@field source dotfiles.IndexSource
 ---@field git? string Encoding of Git's own copy of the text
 ---@field order integer Insertion order, or the earliest possible one after a sort
----@field newest? integer Latest possible insertion order if a sort hid the difference
+---@field group? dotfiles.IndexGroup Shared by copies that a sort could have swapped
 ---@field supplied? integer When the comparison supplied the text, before any moves
 ---@field copied? boolean The source contained this text when it was added
 ---@field origins? dotfiles.IndexOrigins Possible sources of identical lines after sorting
@@ -324,37 +336,92 @@ local function reordered(removed, added)
   return true
 end
 
-local function add_origins(possible, line)
-  if line.origins then
-    for origin in pairs(line.origins) do
-      possible[origin] = true
+-- If k copies survive, the latest transfer is at least as recent as the
+-- kth oldest one. Taking those k gives the earliest possible last transfer.
+-- When all survive, this recovers the original transfers exactly.
+local function take_transfer(line, used)
+  local group = line.group
+  if not group then
+    return line
+  end
+  used[group] = (used[group] or 0) + 1
+  return group.transfers[used[group]]
+end
+
+-- When every copy is still present, the sort cannot affect which
+-- additions are newer than Git's copies. Recover their insertion orders
+-- before subtracting Git's count. A second sort can expose an earlier one.
+local function restore_intact(lines)
+  local nested
+  repeat
+    local counts = {}
+    for _, line in ipairs(lines) do
+      if line.group then
+        counts[line.group] = (counts[line.group] or 0) + 1
+      end
     end
+    nested = false
+    local used = {}
+    for i, line in ipairs(lines) do
+      local group = line.group
+      if group and counts[group] == #group.transfers then
+        lines[i] = take_transfer(line, used)
+        nested = nested or lines[i].group ~= nil
+      end
+    end
+  until not nested
+end
+
+local function add_origin(possible, origin, last, copied)
+  local prior = possible[origin]
+  if prior then
+    prior.last = math.max(prior.last, last)
+    prior.copied = prior.copied or copied
   else
-    possible[line.git or line.source] = true
+    possible[origin] = { last = last, copied = copied }
   end
 end
 
+local function add_origins(possible, line)
+  if line.origins then
+    for origin, info in pairs(line.origins) do
+      add_origin(possible, origin, info.last, info.copied)
+    end
+  else
+    add_origin(possible, line.git or line.source, line.supplied or 0, line.copied)
+  end
+end
+
+local function by_transfer(a, b)
+  return (a.supplied or 0) < (b.supplied or 0)
+end
+
+local function newest(line)
+  return line.group and line.group.newest or line.order
+end
+
 -- :sort n and :sort! can report the same text with opposite copy order.
--- :sort nu can also collapse several runs of the same line independently.
--- Keep one set of possible sources per repeated line, shared by its copies.
--- Even copies from a single pane can straddle a transfer from another pane.
--- A sort hides their order, so preserve both ends of the range.
+-- Keep the range of possible insertion times and the last transfer from
+-- each source. A sort can conceal a newer copy even within a single pane.
 function Lines:sort_origins(first, text, offsets)
-  local possible, oldest, newest, supplied = {}, math.huge, 0, math.huge
+  local possible, transfers = {}, {}
   for _, i in ipairs(offsets) do
-    local line = self:owner(self.state.rows[first + i - 1], text)
+    table.insert(transfers, self:owner(self.state.rows[first + i - 1], text))
+  end
+  restore_intact(transfers)
+  local oldest, latest = math.huge, 0
+  for _, line in ipairs(transfers) do
     oldest = math.min(oldest, line.order)
-    newest = math.max(newest, line.newest or line.order)
-    supplied = math.min(supplied, line.supplied or 0)
+    latest = math.max(latest, newest(line))
     add_origins(possible, line)
   end
-  local mixed = vim.tbl_count(possible) > 1
-  if mixed or oldest < newest then
+  if vim.tbl_count(possible) > 1 or oldest < latest then
+    table.sort(transfers, by_transfer)
     return {
-      origins = mixed and possible or nil,
+      origins = possible,
       order = oldest,
-      newest = newest,
-      supplied = supplied,
+      group = { newest = latest, transfers = transfers },
+      supplied = transfers[1].supplied or 0,
     }
   end
 end
@@ -549,7 +616,12 @@ function Lines:navigated()
             restored[text] = before[text] or self.source
           end
         end
-        self.state = { rows = state.rows, by = state.by, full = state.full, restored = restored }
+        self.state = {
+          rows = state.rows,
+          by = state.by,
+          full = state.full,
+          restored = restored,
+        }
       end
       return
     end
@@ -604,10 +676,53 @@ function Lines:unrecorded(text)
   return { source = self.known[1], order = 0, git = git and self.encoding or nil }
 end
 
+-- Git accounts for the oldest copies. Put the pending transfers first,
+-- keeping every source that could still affect the write.
+local function select_transfers(lines, count, possible)
+  if #lines == 1 and not lines[1].origins then
+    return
+  end
+  if count < #lines then
+    restore_intact(lines)
+  end
+  table.sort(lines, function(a, b)
+    return a.order > b.order
+  end)
+  local cutoff, outside = lines[count].order, -1
+  for i = count + 1, #lines do
+    local group = lines[i].group
+    if group then
+      outside = math.max(outside, group.newest)
+    end
+  end
+  -- A sorted copy below the cutoff can displace one of the selected
+  -- lines. For those slots use the oldest eligible transfers as a lower
+  -- bound. A newer, unambiguous transfer must still determine the encoding.
+  local used, competing, first = {}, {}, nil
+  for i, line in ipairs(lines) do
+    if newest(line) >= cutoff then
+      if line.origins or line.order <= outside then
+        add_origins(possible, line)
+      end
+      if line.order <= outside then
+        first = first or i
+        table.insert(competing, take_transfer(line, used))
+      elseif i <= count then
+        lines[i] = take_transfer(line, used)
+      end
+    end
+  end
+  if first then
+    table.sort(competing, by_transfer)
+    for i = first, count do
+      lines[i] = competing[i - first + 1]
+    end
+  end
+end
+
 ---@class dotfiles.IndexHunk
 ---@field counts table<string, integer>
 ---@field copied? boolean At least one line came from the pane rather than being typed
----@field certain? boolean At least one pending line definitely came from this pane
 
 -- Count duplicates rather than guessing which copy Git already has. The
 -- latest additions are the pending ones.
@@ -616,10 +731,10 @@ end
 ---@param follow boolean Whether copies of Git's own lines can keep the index encoding
 ---@return table<dotfiles.IndexSource, dotfiles.IndexHunk> sources
 ---@return dotfiles.IndexSource? latest The source of the most recent addition
----@return dotfiles.IndexOrigins? possible Sources of pending lines a sort might have swapped
+---@return dotfiles.IndexCandidates? possible Sources of pending lines a sort might have swapped
 function Lines:pending(positions, remaining, follow)
-  local found, sources = {}, {}
-  local latest, possible
+  local found, sources, possible = {}, {}, {}
+  local latest
   for row, text in pairs(positions) do
     if remaining[text] then
       found[text] = found[text] or {}
@@ -627,39 +742,27 @@ function Lines:pending(positions, remaining, follow)
     end
   end
   for text, lines in pairs(found) do
-    table.sort(lines, function(a, b)
-      return a.order > b.order
-    end)
-    -- Sorts can hide which additions were the newest. A copy below the
-    -- cutoff can still count if its latest possible order reaches the cutoff.
     local count = remaining[text]
-    local cutoff, outside = lines[count].order, -1
-    -- A sorted copy outside the newest group can displace a line inside
-    -- it. Include both sources when their possible insertion times overlap.
-    for i = count + 1, #lines do
-      outside = math.max(outside, lines[i].newest or -1)
-    end
-    for i, line in ipairs(lines) do
-      local eligible = (line.newest or line.order) >= cutoff
-      local competes = line.order <= outside
-      if eligible and (line.origins or line.newest or competes) then
-        possible = possible or {}
-        add_origins(possible, line)
-      end
-      if i <= count and not (follow and line.git == self.encoding) then
+    select_transfers(lines, count, possible)
+    for i = 1, count do
+      local line = lines[i]
+      if not (follow and line.git == self.encoding) then
         local hunk = sources[line.source] or { counts = {} }
         hunk.counts[text] = (hunk.counts[text] or 0) + 1
         hunk.copied = hunk.copied or line.copied
-        hunk.certain = hunk.certain or not (line.origins or competes)
         sources[line.source] = hunk
-        -- Moving an older hunk cannot make its pane the last supplier.
+        -- Moving a hunk changes insertion order, not when it was supplied.
         if not latest or (line.supplied or 0) > (latest.supplied or 0) then
           latest = line
         end
       end
     end
   end
-  return sources, latest and latest.source, possible
+  local candidates
+  if next(possible) then
+    candidates = { origins = possible, last = latest and latest.supplied or 0 }
+  end
+  return sources, latest and latest.source, candidates
 end
 
 ---@param reachable table<integer, boolean>

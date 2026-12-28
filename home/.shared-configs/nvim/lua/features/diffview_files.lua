@@ -422,35 +422,51 @@ local function line_counts(text, positions)
   return counts
 end
 
--- Any of the identical copies in the sorted range could have survived.
--- They must agree on the encoding, unless Git stores the text as UTF-8 anyway.
--- To change the index encoding, every one must also be a complete copy. A match
--- with one pane cannot show that it supplied the surviving line.
----@param possible dotfiles.IndexOrigins
+-- Typing beside an ASCII-only pane keeps a CP932 index in CP932. If a
+-- transfer came from that pane before it lost its non-ASCII text, its
+-- current contents cannot establish how the original should be read.
+local function source_encoding(file, buf, encoding, copied)
+  if file.encoding == 'cp932' and not is_sjis(encoding) and is_ascii(buffer_text(buf)) then
+    if copied then
+      error('Diffview source changed. Check the source pane, undo and copy again.', 0)
+    end
+    return 'cp932'
+  end
+  return encoding
+end
+
+-- Use the encoding that a write from this source would produce. Git's
+-- copy has no pane, so it cannot prove a complete conversion.
+local function sorted_source(file, origin, info, managed)
+  if type(origin) == 'string' then
+    return nil, managed and 'utf-8' or origin
+  end
+  local buf, encoding = source_buffer(file, origin)
+  if managed then
+    return buf, 'utf-8'
+  end
+  if buf and is_sjis(encoding) == is_sjis(origin.fenc) then
+    return buf, source_encoding(file, buf, encoding, info.copied)
+  end
+end
+
+-- Any of the identical copies could survive. All must agree on the staged
+-- encoding. To change it, each possible last supplier must match the file.
+---@param possible dotfiles.IndexCandidates
 local function sort_settled(file, possible, staged, managed)
   if managed and file.encoding ~= 'cp932' then
     return true
   end
   local cp932
-  for origin in pairs(possible) do
-    local sjis, buf
-    if type(origin) == 'string' then
-      sjis = is_sjis(origin) -- Git's copy
-    else
-      local current
-      buf, current = source_buffer(file, origin)
-      sjis = is_sjis(current)
-      if not managed and (not buf or sjis ~= is_sjis(origin.fenc)) then
-        return false
-      end
-    end
-    sjis = not managed and sjis
-    if cp932 ~= nil and cp932 ~= sjis then
+  for origin, info in pairs(possible.origins) do
+    local buf, encoding = sorted_source(file, origin, info, managed)
+    if not encoding or (cp932 ~= nil and cp932 ~= is_sjis(encoding)) then
       return false
     end
-    cp932 = sjis
+    cp932 = is_sjis(encoding)
     if
-      file.encoding ~= 'ascii'
+      info.last >= possible.last
+      and file.encoding ~= 'ascii'
       and cp932 ~= is_sjis(file.encoding)
       and (not buf or buffer_text(buf) ~= staged)
     then
@@ -464,7 +480,7 @@ end
 ---@return table<dotfiles.IndexSource, dotfiles.IndexHunk>? sources Nil if no text was added
 ---@return dotfiles.IndexSource? latest Comparison behind the latest addition, or else the last edit
 ---@return boolean? converted Whether that edit matched the whole source without adding text
----@return dotfiles.IndexOrigins? possible Sources a sort could have exchanged
+---@return dotfiles.IndexCandidates? possible Sources a sort could have exchanged
 local function pending_sources(bufnr, file, staged)
   local lines = histories[bufnr].lines
   local positions = {}
@@ -494,18 +510,25 @@ local function pending_sources(bufnr, file, staged)
   end
   local follow = file.encoding ~= 'ascii'
   local sources, latest, possible = lines:pending(positions, remaining, follow)
-  -- A repeated line cannot prove that the pane on screen supplied anything.
-  local fresh = sources[lines.source] and sources[lines.source].certain
+  -- A match can settle a transfer only when the matching pane must have
+  -- supplied the last pending text. Earlier hunks and moves do not count.
+  local fresh = latest == lines.source
+  if possible then
+    for origin, info in pairs(possible.origins) do
+      if origin ~= lines.source and info.last >= possible.last then
+        fresh = false
+      end
+    end
+  end
   local carried = possible ~= nil
   for source in pairs(sources) do
     carried = carried or source ~= lines.source
   end
   -- An ASCII hunk can complete a match without touching the lines copied
-  -- earlier. A match alone cannot change their encoding or turn a sorted
-  -- copy from Git into a transfer from the pane on screen.
+  -- earlier. A match alone cannot change their encoding.
   local keeps_encoding = file.encoding ~= 'ascii'
     and is_sjis(encoding) == is_sjis(file.encoding)
-    and not (possible and possible[file.encoding])
+    and not (possible and possible.origins[file.encoding])
   if
     matches
     and carried
@@ -549,18 +572,8 @@ local function check_source(file, hunk, additions, managed)
       end
     end
   end
-  -- Text typed beside an ASCII-only pane keeps the CP932 index encoding.
-  -- Apply the same rule to each hunk before comparing their encodings.
-  if
-    not managed
-    and file.encoding == 'cp932'
-    and not is_sjis(encoding)
-    and is_ascii(buffer_text(buf))
-  then
-    if additions.copied then
-      error('Diffview source changed. Check the source pane, undo and copy again.', 0)
-    end
-    encoding = 'cp932'
+  if not managed then
+    encoding = source_encoding(file, buf, encoding, additions.copied)
   end
   return buf, encoding
 end
