@@ -63,7 +63,9 @@ Identical lines can have different encodings. The copy you keep matters.
 - If the pane on screen contains a line you type, paste or duplicate, Diffview treats it as a transfer from that pane. It can refuse the write even if Git already has the same text.
 - Otherwise, a whole line copied within the index keeps its source when pasted before switching or writing. Diffview uses the cut line or the copy nearest the pasted block. If two copies are equally close, it uses the one above the block.
 - Moving a line with `:move` or correcting a typing slip preserves its source. A change such as indenting it uses the comparison on screen.
-- A sort preserves the source of distinct lines, even when `:sort u` removes duplicates elsewhere. For identical lines, `:sort n` and `:sort!` can produce the same text with the copies in opposite order. If the choice could change the staged encoding, Diffview refuses the write and keeps your edits.
+- A sort preserves the source of distinct lines, even when `:sort u` removes duplicates elsewhere. For identical lines, `:sort n` and `:sort!` can produce the same text with the copies in opposite order.
+
+Only pending additions matter. If Git already has one copy and you keep one after sorting, you can add another from the intended pane. If the choice of surviving copy could change the staged encoding, Diffview refuses the write and keeps your edits. Git’s `working-tree-encoding` requires UTF-8 in the index. Converting an existing non-ASCII index still requires a complete match, even when the two panes use the same encoding.
 
 To recover, undo back to before the sort, remove the unwanted copies, then sort again. With undo disabled, delete all copies of the ambiguous line and copy it again from the intended pane. Check `git diff --cached` after writing.
 

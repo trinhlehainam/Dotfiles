@@ -148,8 +148,8 @@ describe('Diffview copies and sorts', function()
     assert.equals('a\nb\n日本\n日本\n日本\n', diff.stage())
   end)
 
-  local function two_panes(commit_line)
-    vim.bo[diff.working].fileencoding = 'utf-8'
+  local function two_panes(commit_line, working_encoding)
+    vim.bo[diff.working].fileencoding = working_encoding or 'utf-8'
     api.nvim_buf_set_lines(diff.working, 0, -1, false, { '2 日本', 'working' })
     diff.load_index('10 end\n', { '10 end' }, { commit_line, 'head' })
     diff.edit(1, 1, { '2 日本' })
@@ -233,6 +233,146 @@ describe('Diffview copies and sorts', function()
   it('refuses when :sort u drops one of two differently encoded copies', function()
     two_panes(cp932('2 日本'))
     diff.navigate('sort u')
+    diff.refuses('identical lines')
+  end)
+
+  it('uses UTF-8 for either sorted copy when Git converts the working file', function()
+    two_panes('2 日本', 'cp932')
+    vim.fn.writefile({ '*.txt working-tree-encoding=CP932' }, diff.repo .. '/.gitattributes')
+    diff.normal(':sort u<CR>')
+    diff.show_comparison(diff.base)
+    assert.equals('10 end\n2 日本\n', diff.stage())
+  end)
+
+  it('rechecks the Git conversion rule after a sort and a comparison switch', function()
+    two_panes('2 日本', 'cp932')
+    local attributes = diff.repo .. '/.gitattributes'
+    vim.fn.writefile({ '*.txt working-tree-encoding=CP932' }, attributes)
+    diff.normal(':sort u<CR>')
+    diff.show_comparison(diff.base)
+    vim.fn.delete(attributes)
+    diff.refuses('identical lines')
+  end)
+
+  -- Either copy can survive the sort. A conversion would also rewrite the
+  -- UTF-8 header, so both CP932 panes must agree on the entire file.
+  for _, match in ipairs({ 'both', 'working', 'commit' }) do
+    it('checks a conversion after :sort u with a full match in ' .. match, function()
+      local word, header = '2 日本', '旧'
+      vim.bo[diff.working].fileencoding = 'cp932'
+      local work = { word, header }
+      local commit = { cp932(word), cp932(header) }
+      if match ~= 'both' then
+        table.insert(match == 'working' and commit or work, 'extra')
+      end
+      api.nvim_buf_set_lines(diff.working, 0, -1, false, work)
+      diff.load_index(header .. '\n', { header }, commit)
+      diff.edit(0, 0, { word })
+      diff.show_comparison()
+      diff.edit(2, 2, { word })
+      diff.normal(':sort u<CR>')
+      if match == 'both' then
+        assert.equals(cp932('2 日本\n旧\n'), diff.stage())
+      else
+        diff.refuses('identical lines')
+      end
+    end)
+  end
+
+  it('protects a CP932 header when Git starts converting and only the commit matches', function()
+    vim.bo[diff.working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '日本', 'working' })
+    diff.load_index(
+      cp932('見出し\nend\n'),
+      { cp932('見出し'), 'end' },
+      { cp932('見出し'), cp932('日本'), 'end' }
+    )
+    diff.edit(0, 0, { '日本' })
+    diff.show_comparison()
+    diff.edit(1, 1, { '日本' })
+    diff.normal(':sort! u<CR>')
+    vim.fn.writefile({ '*.txt working-tree-encoding=CP932' }, diff.repo .. '/.gitattributes')
+    diff.refuses('identical lines')
+  end)
+
+  it('accepts a complete pane that also supplied a distinct addition', function()
+    vim.bo[diff.working].fileencoding = 'cp932'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { 'end', '日本', '東京', '見出し' })
+    diff.load_index('見出し\nend\n', { '見出し', 'end' }, { cp932('日本'), 'head' })
+    diff.edit(0, 0, { '日本' })
+    diff.show_comparison()
+    diff.edit(0, 0, { '東京', '日本' })
+    diff.normal(':sort u<CR>')
+    assert.equals(cp932('end\n日本\n東京\n見出し\n'), diff.stage())
+  end)
+
+  it('does not make a commit the last supplier when its older copy could have survived', function()
+    vim.bo[diff.working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '東京', 'working' })
+    diff.load_index(
+      cp932('見出し\nend\n'),
+      { cp932('見出し'), 'end' },
+      { '見出し', '東京', '日本', 'end' }
+    )
+    diff.edit(2, 2, { '日本' })
+    diff.show_comparison()
+    diff.edit(0, 0, { '東京' })
+    diff.show_comparison(diff.base)
+    diff.edit(0, 0, { '日本' })
+    diff.show_comparison()
+    diff.normal(':sort! u<CR>')
+    diff.refuses('partial change')
+  end)
+
+  local function git_copy()
+    vim.bo[diff.working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '2 日本', 'working' })
+    diff.load_index('10 end\n2 日本\n', { '10 end', '2 日本' }, { cp932('2 日本'), 'head' })
+  end
+
+  for _, row in ipairs({ 1, 2 }) do
+    it('counts only the fresh addition after sorting and deleting row ' .. row, function()
+      git_copy()
+      diff.edit(0, 0, { '2 日本' })
+      diff.show_comparison()
+      diff.normal(':sort n<CR>')
+      diff.normal(row .. 'Gdd')
+      diff.edit(0, 0, { '2 日本' })
+      assert.equals('2 日本\n2 日本\n10 end\n', diff.stage())
+    end)
+  end
+
+  it('still checks a sorted copy that could be newer than the line outside the range', function()
+    git_copy()
+    diff.show_comparison()
+    diff.edit(2, 2, { '2 日本' })
+    diff.show_comparison(diff.base)
+    diff.edit(2, 2, { '2 日本' })
+    diff.normal(':1,3sort n<CR>')
+    diff.normal('2Gdd')
+    diff.refuses('identical lines')
+  end)
+
+  it('keeps both possible insertion times after two separate range sorts', function()
+    local word = '2 日本'
+    vim.bo[diff.working].fileencoding = 'utf-8'
+    api.nvim_buf_set_lines(diff.working, 0, -1, false, { '10 end', word, 'mid', word, '1 x', word })
+    diff.load_index(
+      '10 end\n2 日本\nmid\n1 x\n',
+      { '10 end', word, 'mid', '1 x' },
+      { cp932(word), '10 end', cp932(word), 'mid', '1 x' }
+    )
+    diff.edit(4, 4, { 'pad' }) -- Track both panes from the first switch.
+    diff.show_comparison()
+    diff.edit(3, 3, { word })
+    diff.show_comparison(diff.base)
+    diff.edit(0, 0, { word })
+    diff.show_comparison()
+    diff.edit(6, 6, { word })
+    diff.normal(':1,3sort n<CR>') -- Commit and Git.
+    diff.normal(':5,7sort! n<CR>') -- Working copies added before and after the commit.
+    diff.normal('5Gdd')
+    diff.normal('1Gdd')
     diff.refuses('identical lines')
   end)
 

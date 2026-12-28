@@ -29,7 +29,7 @@ make test-nvim SPEC=tests/plenary/spec/diffview_order_spec.lua
 - `diffview_history_spec.lua` covers undo and redo across writes, short and disabled undo histories, complete transfers and changes to Git conversion rules.
 - `diffview_source_spec.lua` covers which pane supplied each pending line after moves, duplicates, filters, corrected slips and comparison switches.
 - `diffview_mixed_spec.lua` covers UTF-8 and CP932 comparisons, including partial conversions, changes to the working file and undo after staging a deletion.
-- `diffview_order_spec.lua` covers identical lines from different panes, the nearest source for a paste, numeric and unique sorts, and recovery after an ambiguous sort.
+- `diffview_order_spec.lua` covers identical lines from different panes, the nearest source for a paste, numeric and unique sorts, Git encoding rules that change before a write, and recovery after an ambiguous sort.
 - `git_diffview_codelens_spec.lua` covers display, merge conflicts and buffer selection. It uses a directory junction on Windows and a directory symlink on macOS and Linux.
 
 The full runner starts each spec in its own process. The staging suites make many Git calls. On native Windows each staging suite has a six-minute limit and the hook suite has 90 seconds. The default limit is 50 seconds per file.

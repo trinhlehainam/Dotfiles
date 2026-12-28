@@ -17,7 +17,8 @@ local api = vim.api
 ---@class dotfiles.IndexLine
 ---@field source dotfiles.IndexSource
 ---@field git? string Encoding of Git's own copy of the text
----@field order integer Higher for later additions
+---@field order integer Insertion order, or the earliest possible one after a sort
+---@field newest? integer Latest possible insertion order if a sort hid the difference
 ---@field supplied? integer When the comparison supplied the text, before any moves
 ---@field copied? boolean The source contained this text when it was added
 ---@field origins? dotfiles.IndexOrigins Possible sources of identical lines after sorting
@@ -323,23 +324,38 @@ local function reordered(removed, added)
   return true
 end
 
+local function add_origins(possible, line)
+  if line.origins then
+    for origin in pairs(line.origins) do
+      possible[origin] = true
+    end
+  else
+    possible[line.git or line.source] = true
+  end
+end
+
 -- :sort n and :sort! can report the same text with opposite copy order.
 -- :sort nu can also collapse several runs of the same line independently.
 -- Keep one set of possible sources per repeated line, shared by its copies.
+-- Even copies from a single pane can straddle a transfer from another pane.
+-- A sort hides their order, so preserve both ends of the range.
 function Lines:sort_origins(first, text, offsets)
-  local possible = {}
+  local possible, oldest, newest, supplied = {}, math.huge, 0, math.huge
   for _, i in ipairs(offsets) do
     local line = self:owner(self.state.rows[first + i - 1], text)
-    if line.origins then
-      for origin in pairs(line.origins) do
-        possible[origin] = true
-      end
-    else
-      possible[line.git or line.source] = true
-    end
+    oldest = math.min(oldest, line.order)
+    newest = math.max(newest, line.newest or line.order)
+    supplied = math.min(supplied, line.supplied or 0)
+    add_origins(possible, line)
   end
-  if vim.tbl_count(possible) > 1 then
-    return possible
+  local mixed = vim.tbl_count(possible) > 1
+  if mixed or oldest < newest then
+    return {
+      origins = mixed and possible or nil,
+      order = oldest,
+      newest = newest,
+      supplied = supplied,
+    }
   end
 end
 
@@ -374,7 +390,7 @@ end
 function Lines:paired(first, text, index, choices)
   local line = self.state.rows[first + index - 1]
   if choices[text] then
-    return vim.tbl_extend('force', self:owner(line, text), { origins = choices[text] })
+    return vim.tbl_extend('force', self:owner(line, text), choices[text])
   end
   return line
 end
@@ -591,6 +607,7 @@ end
 ---@class dotfiles.IndexHunk
 ---@field counts table<string, integer>
 ---@field copied? boolean At least one line came from the pane rather than being typed
+---@field certain? boolean At least one pending line definitely came from this pane
 
 -- Count duplicates rather than guessing which copy Git already has. The
 -- latest additions are the pending ones.
@@ -606,27 +623,34 @@ function Lines:pending(positions, remaining, follow)
   for row, text in pairs(positions) do
     if remaining[text] then
       found[text] = found[text] or {}
-      local line = self.state.rows[row] or self:unrecorded(text)
-      -- Either order can place a copy from Git among the newest lines.
-      if line.origins then
-        possible = possible or {}
-        for origin in pairs(line.origins) do
-          possible[origin] = true
-        end
-      end
-      table.insert(found[text], line)
+      table.insert(found[text], self.state.rows[row] or self:unrecorded(text))
     end
   end
   for text, lines in pairs(found) do
     table.sort(lines, function(a, b)
       return a.order > b.order
     end)
-    for i = 1, remaining[text] do
-      local line = lines[i]
-      if not (follow and line.git == self.encoding) then
+    -- Sorts can hide which additions were the newest. A copy below the
+    -- cutoff can still count if its latest possible order reaches the cutoff.
+    local count = remaining[text]
+    local cutoff, outside = lines[count].order, -1
+    -- A sorted copy outside the newest group can displace a line inside
+    -- it. Include both sources when their possible insertion times overlap.
+    for i = count + 1, #lines do
+      outside = math.max(outside, lines[i].newest or -1)
+    end
+    for i, line in ipairs(lines) do
+      local eligible = (line.newest or line.order) >= cutoff
+      local competes = line.order <= outside
+      if eligible and (line.origins or line.newest or competes) then
+        possible = possible or {}
+        add_origins(possible, line)
+      end
+      if i <= count and not (follow and line.git == self.encoding) then
         local hunk = sources[line.source] or { counts = {} }
         hunk.counts[text] = (hunk.counts[text] or 0) + 1
         hunk.copied = hunk.copied or line.copied
+        hunk.certain = hunk.certain or not (line.origins or competes)
         sources[line.source] = hunk
         -- Moving an older hunk cannot make its pane the last supplier.
         if not latest or (line.supplied or 0) > (latest.supplied or 0) then

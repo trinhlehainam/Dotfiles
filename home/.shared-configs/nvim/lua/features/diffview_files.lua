@@ -422,39 +422,50 @@ local function line_counts(text, positions)
   return counts
 end
 
--- The sort direction is unknown. Check only copies that could have survived.
--- Neither order should authorize a conversion of unrelated index lines.
+-- Any of the identical copies in the sorted range could have survived.
+-- They must agree on the encoding, unless Git stores the text as UTF-8 anyway.
+-- To change the index encoding, every one must also be a complete copy. A match
+-- with one pane cannot show that it supplied the surviving line.
 ---@param possible dotfiles.IndexOrigins
-local function same_encoding(file, possible)
-  local cp932
-  if file.encoding ~= 'ascii' then
-    cp932 = is_sjis(file.encoding)
+local function sort_settled(file, possible, staged, managed)
+  if managed and file.encoding ~= 'cp932' then
+    return true
   end
+  local cp932
   for origin in pairs(possible) do
-    local sjis
+    local sjis, buf
     if type(origin) == 'string' then
       sjis = is_sjis(origin) -- Git's copy
     else
-      local buf, current = source_buffer(file, origin)
+      local current
+      buf, current = source_buffer(file, origin)
       sjis = is_sjis(current)
-      if not buf or sjis ~= is_sjis(origin.fenc) then
+      if not managed and (not buf or sjis ~= is_sjis(origin.fenc)) then
         return false
       end
     end
+    sjis = not managed and sjis
     if cp932 ~= nil and cp932 ~= sjis then
       return false
     end
     cp932 = sjis
+    if
+      file.encoding ~= 'ascii'
+      and cp932 ~= is_sjis(file.encoding)
+      and (not buf or buffer_text(buf) ~= staged)
+    then
+      return false
+    end
   end
   return true
 end
 
 -- Match the pending non-ASCII lines to the comparisons they came from.
----@param writing? boolean Report an ambiguous sort on write, never on a comparison switch
 ---@return table<dotfiles.IndexSource, dotfiles.IndexHunk>? sources Nil if no text was added
 ---@return dotfiles.IndexSource? latest Comparison behind the latest addition, or else the last edit
 ---@return boolean? converted Whether that edit matched the whole source without adding text
-local function pending_sources(bufnr, file, staged, writing)
+---@return dotfiles.IndexOrigins? possible Sources a sort could have exchanged
+local function pending_sources(bufnr, file, staged)
   local lines = histories[bufnr].lines
   local positions = {}
   local remaining = line_counts(staged, positions)
@@ -483,24 +494,18 @@ local function pending_sources(bufnr, file, staged, writing)
   end
   local follow = file.encoding ~= 'ascii'
   local sources, latest, possible = lines:pending(positions, remaining, follow)
-  if possible and not same_encoding(file, possible) then
-    if writing then
-      error(
-        'Diffview cannot tell identical lines apart after a sort. Undo the sort and remove'
-          .. ' the unwanted copy first, or delete all copies and copy from the intended pane.',
-        0
-      )
-    end
-    return sources, latest -- A comparison switch cannot settle which copy survived.
-  end
-  local fresh = sources[lines.source]
-  local carried = false
+  -- A repeated line cannot prove that the pane on screen supplied anything.
+  local fresh = sources[lines.source] and sources[lines.source].certain
+  local carried = possible ~= nil
   for source in pairs(sources) do
     carried = carried or source ~= lines.source
   end
   -- An ASCII hunk can complete a match without touching the lines copied
-  -- earlier. Do not change their encoding on the strength of that match.
-  local keeps_encoding = file.encoding ~= 'ascii' and is_sjis(encoding) == is_sjis(file.encoding)
+  -- earlier. A match alone cannot change their encoding or turn a sorted
+  -- copy from Git into a transfer from the pane on screen.
+  local keeps_encoding = file.encoding ~= 'ascii'
+    and is_sjis(encoding) == is_sjis(file.encoding)
+    and not (possible and possible[file.encoding])
   if
     matches
     and carried
@@ -509,9 +514,9 @@ local function pending_sources(bufnr, file, staged, writing)
     and (encoding == '' or encoding == 'utf-8' or is_sjis(encoding))
   then
     lines:convert(positions)
-    sources, latest = lines:pending(positions, remaining, follow)
+    sources, latest, possible = lines:pending(positions, remaining, follow)
   end
-  return sources, latest
+  return sources, latest, nil, possible
 end
 
 ---@param hunk dotfiles.IndexSource
@@ -564,7 +569,14 @@ local function write_source(bufnr, file, staged, managed)
   if not vim.bo[bufnr].modified then
     error('Diffview has no pending changes. Check the index before retrying.', 0)
   end
-  local sources, latest, converted = pending_sources(bufnr, file, staged, true)
+  local sources, latest, converted, possible = pending_sources(bufnr, file, staged)
+  if possible and not sort_settled(file, possible, staged, managed) then
+    error(
+      'Diffview cannot tell identical lines apart after a sort. Undo the sort and remove'
+        .. ' the unwanted copy first, or delete all copies and copy from the intended pane.',
+      0
+    )
+  end
   if not sources then
     latest = assert(latest)
     local buf, encoding = source_buffer(file, latest)
