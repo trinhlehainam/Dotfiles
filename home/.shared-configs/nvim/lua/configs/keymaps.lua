@@ -24,7 +24,17 @@ vim.keymap.set('i', 'jk', '<Esc>', opts.nore)
 
 -- Jump to a matching delimiter without leaving insert mode.
 -- Example: te|xt(some) becomes text(|some).
-vim.keymap.set('i', '<C-e>', '<Esc>%%a', opts.nore)
+vim.keymap.set('i', '<C-e>', function()
+  -- Ctrl-O starts at the insertion column. If the previous character is
+  -- already a delimiter, jumping again would skip to the next one.
+  local before = vim.api.nvim_get_current_line():sub(1, vim.fn.col('.') - 1)
+  for delimiter in vim.bo.matchpairs:gmatch('[^,:]+') do
+    if vim.endswith(before, delimiter) then
+      return ''
+    end
+  end
+  return '<C-o>%<C-o>%<Right>'
+end, { expr = true, silent = true })
 
 -- Prefer smart-splits for terminal navigation when available.
 local function set_terminal_keymaps()
@@ -72,7 +82,7 @@ vim.keymap.set('n', 'tl', ':tablast<CR>', opts.nore) -- Go to last tab
 vim.keymap.set('n', '<C-c>', '<Esc>', opts.nore)
 
 -- Visual paste preserves the register by discarding the replaced text.
-vim.keymap.set('x', '<leader>p', '"_dp', opts.nore)
+vim.keymap.set('x', '<leader>p', 'P', opts.nore)
 
 -- System clipboard mappings require a clipboard provider.
 vim.keymap.set('n', '<C-y>', '"+y', opts.nore) -- Copy to system clipboard (normal)
@@ -92,14 +102,14 @@ vim.keymap.set('n', '<leader>yp', function()
   require('utils.copy_path').select(buffer_utils.name(bufnr))
 end, { desc = '[Y]ank file [P]ath' })
 
-vim.keymap.set('i', '<A-h>', '<Esc>hi', opts.nore) -- Move one character left
-vim.keymap.set('i', '<A-l>', '<Esc>la', opts.nore) -- Move one character right
+vim.keymap.set('i', '<A-h>', '<Left>', opts.nore) -- Move one character left
+vim.keymap.set('i', '<A-l>', '<Right>', opts.nore) -- Move one character right
 
 vim.keymap.set('n', 'n', 'nzzzv', opts.nore) -- Next search match (centered)
 vim.keymap.set('n', 'N', 'Nzzzv', opts.nore) -- Previous search match (centered)
 
-vim.keymap.set('n', 'J', 'mmJ`m', opts.nore) -- Join lines, preserve cursor position
-vim.keymap.set('n', 'gJ', 'mmgJ`m', opts.nore) -- Join lines without space, preserve cursor
+vim.keymap.set('n', 'J', "'mm' . v:count1 . 'J`m'", { expr = true }) -- Join lines, preserve cursor position
+vim.keymap.set('n', 'gJ', "'mm' . v:count1 . 'gJ`m'", { expr = true }) -- Join lines without space, preserve cursor
 
 -- Center the screen after scrolling by half a page.
 vim.keymap.set('n', '<C-u>', '<C-u>zz', opts.nore) -- Scroll up half page (centered)
@@ -124,9 +134,9 @@ vim.keymap.set('n', '<A-j>', ':m.+1<CR>==', opts.nore) -- Move line down (normal
 vim.keymap.set('v', '<A-k>', ":m '<-2<CR>gv=gv", opts.nore) -- Move selection up (visual mode)
 vim.keymap.set('v', '<A-j>', ":m '>+1<CR>gv=gv", opts.nore) -- Move selection down (visual mode)
 
--- Keep the selection after reindenting.
-vim.keymap.set('v', '>', '>gv=gv', opts.nore) -- Indent right and maintain selection
-vim.keymap.set('v', '<', '<gv=gv', opts.nore) -- Indent left and maintain selection
+-- Keep the selection. Reindenting with = here would undo the shift.
+vim.keymap.set('v', '>', '>gv', opts.nore) -- Indent right and maintain selection
+vim.keymap.set('v', '<', '<gv', opts.nore) -- Indent left and maintain selection
 
 vim.keymap.set('n', '<leader>ts', function()
   vim.o.spell = not vim.o.spell

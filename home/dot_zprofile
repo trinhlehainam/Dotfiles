@@ -11,7 +11,10 @@ else
 fi
 if [[ -n $_dotfiles_brew ]]; then
   eval "$(command "$_dotfiles_brew" shellenv)"
-  # shellenv can be empty when bin/sbin already lead PATH.
-  export HOMEBREW_PREFIX="$(command "$_dotfiles_brew" --prefix)"
+  # shellenv can be empty when bin/sbin already lead PATH. Ask for the prefix
+  # only if the current one does not own this brew.
+  if [[ ${HOMEBREW_PREFIX:-}/bin/brew != "$_dotfiles_brew" ]]; then
+    export HOMEBREW_PREFIX="$(command "$_dotfiles_brew" --prefix)"
+  fi
 fi
 unset _dotfiles_brew

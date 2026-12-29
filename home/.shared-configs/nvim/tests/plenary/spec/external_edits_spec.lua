@@ -39,4 +39,17 @@ describe('Reviewing external agent edits', function()
     assert.is_true(vim.bo.modified)
     assert.same({ 'changed by the agent' }, vim.fn.readfile(path))
   end)
+
+  -- Neovim 0.13 checks open files as soon as they change, so its reload prompt can appear
+  -- while the user types. There "l" means "Load File".
+  it('does not let a typed key discard unsaved edits', function()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'my unsaved edit' })
+    write_external({ 'changed by the agent' })
+    vim.api.nvim_input('l')
+    vim.cmd('silent! checktime')
+
+    assert.same({ 'my unsaved edit' }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    assert.is_true(vim.bo.modified)
+    assert.same({ 'changed by the agent' }, vim.fn.readfile(path))
+  end)
 end)
