@@ -3,7 +3,8 @@ local child = require('child_nvim')
 describe('git branches preview', function()
   it('shows the newest 200 commits as the plugin formats them', function()
     local root = vim.g.project_settings_test_repo_root
-    local snacks_dir = vim.fn.stdpath('data') .. '/lazy/snacks.nvim'
+    local plugin = vim.env.SNACKS_DIR or (vim.fn.stdpath('data') .. '/lazy/snacks.nvim')
+    local snacks_dir = assert(vim.uv.fs_realpath(plugin), 'snacks.nvim missing; set SNACKS_DIR')
     child.run({
       init = ('local root, snacks_dir = %q, %q\n'):format(root, snacks_dir)
         .. [=[
@@ -15,7 +16,6 @@ local function git(args, stdin)
   local command = vim.list_extend({ 'git', '-C', 'repo' }, args)
   local result = vim.system(command, { stdin = stdin, text = true }):wait()
   assert(result.code == 0, result.stderr)
-  return vim.trim(result.stdout)
 end
 
 -- Open the picker, move to a branch and return its preview once `expected` commits are listed.
@@ -79,7 +79,7 @@ function _G.nvim_test_check()
   local capped, commits = preview({}, 'long', 200)
   assert(commits[1] == '250' and commits[200] == '51', 'the newest commits must be kept')
   for index, line in ipairs(capped) do
-    if line:find('change', 1, true) then
+    if line ~= '' then
       assert(line == full[index], 'line differs from the uncapped preview: ' .. line)
     end
   end
@@ -90,6 +90,13 @@ function _G.nvim_test_check()
   preview({}, 'detached', 10)
   preview({ all = true }, 'remotes/origin/remote', 8)
   assert(previewers.cmd == cmd, 'the previewer must be restored for other pickers')
+
+  local original = previewers.git_log
+  previewers.git_log = function() error('preview failed', 0) end
+  local ok, err = pcall(spec.opts.picker.sources.git_branches.preview, {})
+  previewers.git_log = original
+  assert(not ok and err == 'preview failed', 'the preview error must be propagated')
+  assert(previewers.cmd == cmd, 'a failed preview must also restore the command')
 end
 ]=],
     })

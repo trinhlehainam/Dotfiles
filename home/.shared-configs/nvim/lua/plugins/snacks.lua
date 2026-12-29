@@ -68,8 +68,9 @@ return {
         },
         --- @doc: https://github.com/folke/snacks.nvim/blob/main/docs/picker.md#git_branches
         git_branches = {
-          -- The git_log previewer renders the whole history again on every cursor move and has
-          -- no limit option. Add one to the command it builds, so its format stays upstream's.
+          -- Snacks puts git.args before the subcommand, but --max-count must
+          -- follow "log". The pinned git_log calls cmd synchronously, so wrap
+          -- just that call and keep Snacks' own formatting and revision selection.
           preview = function(ctx)
             local previewers = require('snacks.picker.preview')
             local run = previewers.cmd
@@ -253,7 +254,7 @@ return {
       function()
         Snacks.picker.git_branches()
       end,
-      desc = '[G]it [B]ranches',
+      desc = '[G]it [B]ranches (preview latest 200 commits)',
     },
     {
       '<leader>gl',

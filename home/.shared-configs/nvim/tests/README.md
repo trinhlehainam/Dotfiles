@@ -46,6 +46,8 @@ The full runner starts each spec in its own process. The staging suites make man
 
 After updating Snacks, run `make test-nvim SPEC=tests/plenary/spec/snacks_notifier_spec.lua`. It checks the rendered height for wide characters and blank lines, the screen column after a tab across a wrap, and the original text in notification history. Set `SNACKS_DIR` for a nonstandard checkout.
 
+Also run `make test-nvim SPEC=tests/plenary/spec/git_branches_preview_spec.lua`. The branch picker relies on Snacks building its Git command synchronously. The test compares the newest 200 commits with the full preview and checks that other pickers keep their original command.
+
 The Cargo activation spec opens new and existing manifests with lazy.nvim and crates.nvim. The Go launch spec runs through nvim-dap to a test adapter. For a live check, open a Go project, set a breakpoint and start a Delve configuration with `"mode": "auto"`. In a trusted Vue project with a distinct local TypeScript version, verify diagnostics at startup and again after selecting the workspace SDK with `:TypeScriptVersion`.
 
 Two opt-in checks download tools or build parsers in temporary directories. Both need Python 3, a C compiler and the Tree-sitter CLI. Select a different Python executable with `make test-template-parsers PYTHON=/path/to/python`. Set `NVIM_TEST_PLUGIN_DIR` if your plugin checkouts live outside the standard lazy.nvim data directory.
