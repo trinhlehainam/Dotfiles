@@ -2,6 +2,9 @@ describe('Blink project completion', function()
   local modules = {
     'blink.cmp.config',
     'blink.cmp.sources.lib',
+    'blink.cmp.sources.lib.queue',
+    'blink.cmp.sources.lib.tree',
+    'blink.cmp.sources.lsp',
     'easy-dotnet.completion.blink',
     'easy-dotnet.rpc.rpc',
   }
@@ -125,5 +128,129 @@ describe('Blink project completion', function()
     })
     assert.equals('13.0.3', items[1].insertText)
     assert.equals('easy-dotnet', items[1].source_id)
+  end)
+
+  -- blink keeps one context id for a whole link and holds newer text until the running request ends.
+  it('searches an Obsidian link once through the real blink queue', function()
+    local searches, menus = {}, {}
+    package.loaded['blink.cmp.sources.lsp'] = {
+      new = function()
+        return {
+          get_completions = function(_, context, callback)
+            searches[#searches + 1] = context.line
+            callback({
+              is_incomplete_forward = true,
+              is_incomplete_backward = true,
+              items = { { label = context.line } },
+            })
+          end,
+        }
+      end,
+    }
+    local queue = require('blink.cmp.sources.lib.queue').new({ id = 1 }, function(context)
+      menus[#menus + 1] = context.line
+    end)
+    local function type_text(line)
+      vim.api.nvim_set_current_line(line .. ' ')
+      vim.api.nvim_win_set_cursor(0, { 1, #line })
+      queue:get_completions({
+        id = 1,
+        bufnr = buf,
+        line = line,
+        cursor = { 1, #line },
+        bounds = { start_col = 3, length = #line - 2 },
+        trigger = { initial_kind = 'keyword' },
+        providers = { 'lsp' },
+      })
+    end
+
+    type_text('plain')
+    assert.same({ 'plain' }, searches)
+
+    vim.b.obsidian_buffer = true
+    for _, line in ipairs({ '[[b', '[[bu', '[[bud' }) do
+      type_text(line)
+    end
+    assert.is_true(vim.wait(5000, function()
+      return menus[#menus] == '[[bud'
+    end, 10))
+    queue:destroy()
+    assert.same({ 'plain', '[[bud' }, searches)
+  end)
+
+  describe('dismissing a visible Obsidian completion', function()
+    local channel
+
+    local function child(code)
+      return vim.rpcrequest(channel, 'nvim_exec_lua', code, {})
+    end
+
+    after_each(function()
+      vim.fn.jobstop(channel)
+    end)
+
+    it('cancels the pending search without leaving insert mode', function()
+      channel = vim.fn.jobstart(
+        { vim.v.progpath, '--embed', '--headless', '-u', 'NONE', '-i', 'NONE', '-n' },
+        { rpc = true }
+      )
+      vim.rpcrequest(channel, 'nvim_ui_attach', 80, 24, {})
+      vim.rpcrequest(channel, 'nvim_set_option_value', 'runtimepath', vim.o.runtimepath, {})
+      child([[
+        local cmp = require('blink.cmp')
+        _G.searches = {}
+        package.loaded['blink.cmp.sources.lsp'] = {
+          new = function()
+            return {
+              get_completions = function(_, context, callback)
+                table.insert(_G.searches, context.line)
+                callback({
+                  is_incomplete_forward = true,
+                  is_incomplete_backward = true,
+                  items = { { label = 'Budget' } },
+                })
+              end,
+            }
+          end,
+        }
+        cmp.setup({
+          fuzzy = { implementation = 'lua' },
+          sources = {
+            default = { 'lsp' },
+            providers = { lsp = { override = {
+              get_completions = function(source, context, callback)
+                local cancel = require('utils.obsidian').complete_after_pause(source, context, callback)
+                if context.line == '[[bud' then
+                  vim.schedule(function() _G.dismissed = cmp.cancel() end)
+                end
+                return cancel
+              end,
+            } } },
+          },
+        })
+        vim.b.obsidian_buffer = true
+        vim.api.nvim_set_current_line('[[b')
+      ]])
+      vim.rpcrequest(channel, 'nvim_input', 'A')
+      assert.is_true(vim.wait(2000, function()
+        return child("return vim.fn.mode() == 'i'")
+      end, 20))
+      vim.rpcrequest(channel, 'nvim_input', 'u')
+      assert.is_true(vim.wait(4000, function()
+        return child("return require('blink.cmp').is_visible()")
+      end, 20))
+      vim.rpcrequest(channel, 'nvim_input', 'd')
+      assert.is_true(vim.wait(2000, function()
+        return child("return _G.dismissed and not require('blink.cmp').is_visible()")
+      end, 20))
+      vim.wait(500)
+      assert.equals('i', child('return vim.fn.mode()'))
+      assert.equals('[[bud', child('return vim.api.nvim_get_current_line()'))
+      assert.same({ '[[bu' }, child('return _G.searches'))
+      vim.rpcrequest(channel, 'nvim_input', 'g')
+      assert.is_true(vim.wait(4000, function()
+        return child("return _G.searches[2] == '[[budg'")
+      end, 20))
+    end)
   end)
 end)

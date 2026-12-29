@@ -65,6 +65,13 @@ return { -- Autocompletion
           end,
         },
         providers = {
+          lsp = {
+            override = {
+              get_completions = function(...)
+                return require('utils.obsidian').complete_after_pause(...)
+              end,
+            },
+          },
           -- https://github.com/folke/lazydev.nvim?tab=readme-ov-file#-installation
           lazydev = {
             name = 'LazyDev',

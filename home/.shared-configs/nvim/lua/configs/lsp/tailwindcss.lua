@@ -46,6 +46,10 @@ return {
           on_dir(dir)
         end
       end,
+      -- In v4 projects this rule's first check blocks the server for seconds, and
+      -- blink.cmp holds back the items of other servers until it answers.
+      -- A project can set it to 'warning' in .vscode/settings.json.
+      settings = { tailwindCSS = { lint = { suggestCanonicalClasses = 'ignore' } } },
     },
   },
 }

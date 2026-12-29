@@ -26,9 +26,34 @@ local platform = require('utils.platform')
 ---@type table<string, boolean>
 local cache = {}
 
+-- Avoid a where.exe process for each shell already visible on the system drive.
+-- Leave aliases, quoted paths and other drives to Windows. Probing an offline
+-- network share here could double the time spent waiting for it.
+local function on_system_drive(executable)
+  if not executable:lower():match('^[%w._-]+%.exe$') then
+    return false
+  end
+  local ok, path = pcall(os.getenv, 'PATH')
+  if not ok or not path or path:find('"', 1, true) then
+    return false
+  end
+
+  local drive = (os.getenv('SystemDrive') or 'C:'):lower()
+  for dir in path:gmatch('[^;]+') do
+    if dir:sub(1, 2):lower() == drive and dir:find('^[\\/]', 3) then
+      local file = io.open(dir .. '\\' .. executable, 'rb')
+      if file then
+        file:close()
+        return true
+      end
+    end
+  end
+  return false
+end
+
 ---Checks whether `executable` can be resolved from `PATH`.
 ---
----On Windows, uses `where.exe /Q`.
+---On Windows, try a direct file lookup before `where.exe /Q`.
 ---On non-Windows, uses `sh -c "command -v ..."`.
 ---
 ---Result is cached for the lifetime of the config Lua state.
@@ -41,6 +66,10 @@ function M.exists(executable)
 
   local args = {}
   if platform.is_win then
+    if on_system_drive(executable) then
+      cache[executable] = true
+      return true
+    end
     args = { 'where.exe', '/Q', executable }
   else
     args = { 'sh', '-c', string.format('command -v %q >/dev/null 2>&1', executable) }

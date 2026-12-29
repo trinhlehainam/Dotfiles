@@ -1,5 +1,16 @@
 name: Dotfile checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
+
+# Replace stale PR checks without interrupting main, tag or manual runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -14,13 +25,13 @@ jobs:
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
-      - name: Install zsh and chezmoi for integration tests
+      - name: Install zsh, bash-completion and chezmoi for integration tests
         working-directory: ${{ runner.temp }}
         run: |
           curl -fsSLo chezmoi.deb https://github.com/twpayne/chezmoi/releases/download/v2.74.0/chezmoi_2.74.0_linux_amd64.deb
           echo 'dd9fc97d67b2708e4e2276a213ae7eb99e667752491b4ba2efe78252de6e19ad  chezmoi.deb' | sha256sum --check
           sudo apt-get update
-          sudo apt-get install -y zsh ./chezmoi.deb
+          sudo apt-get install -y zsh bash-completion ./chezmoi.deb
       - run: command -v pwsh && pnpm test
       - uses: JohnnyMorganz/stylua-action@v4
         with:
@@ -41,4 +52,21 @@ jobs:
           neovim: true
           version: ${{ matrix.version }}
       - run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+      - uses: actions/cache@v6
+        id: plugins
+        with:
+          path: ${{ runner.temp }}/nvim-test-plugins
+          key: nvim-test-plugins-v1-${{ hashFiles('home/.shared-configs/nvim/tests/plugins.lock') }}
+          restore-keys: nvim-test-plugins-v1-
       - run: make -C home/.shared-configs/nvim test-ci
+        env:
+          NVIM_TEST_PLUGIN_CACHE: ${{ runner.temp }}/nvim-test-plugins
+      - name: Keep only current pins in the next CI cache
+        if: steps.plugins.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          pins=$(<home/.shared-configs/nvim/tests/plugins.lock)
+          for entry in "$RUNNER_TEMP"/nvim-test-plugins/*.git; do
+            name=${entry##*/}
+            [[ $pins == *" ${name%.git}"* ]] || rm -rf -- "$entry"
+          done

@@ -93,32 +93,51 @@ if (Test-Command pnpm)
 
 if (Test-Command eza)
 {
+	# PowerShell drops a bare -- here; list a folder named -a with: ll '--' -a, or ll .\-a
 	function Invoke-Eza
 	{
-		eza --icons
+		# Translate common PowerShell ls switches. After a quoted -- every argument is a path.
+		for ($i = 0; $i -lt $args.Count; $i++)
+		{
+			if ($args[$i] -eq '--') { break }
+			if ($args[$i] -eq '-Force') { $args[$i] = '--all' }
+			if ($args[$i] -eq '-Recurse') { $args[$i] = '--recurse' }
+		}
+		eza --icons=auto @args
 	}
 	function Invoke-Eza-alF
 	{
-		eza -alF --icons
+		eza -alF --icons=auto @args
+	}
+	# --git reads the status of the whole repository, so only llg and ltg use it.
+	function Invoke-Eza-alF-git
+	{
+		eza -alF --git --icons=auto @args
 	}
 	function Invoke-Eza-aF
 	{
-		eza -aF --icons
+		eza -aF --icons=auto @args
 	}
 	function Invoke-Eza-F
 	{
-		eza -F --icons
+		eza -F --icons=auto @args
 	}
 	function Invoke-Eza-tree
 	{
-		eza -alF --tree --level=2 --git --icons
+		eza -alF --tree --level=2 --icons=auto @args
+	}
+	function Invoke-Eza-tree-git
+	{
+		eza -alF --tree --level=2 --git --icons=auto @args
 	}
 	# https://serverfault.com/a/452663
 	Set-Alias -Name ls -Value Invoke-Eza -Option AllScope
 	Set-Alias -Name ll -Value Invoke-Eza-alF
+	Set-Alias -Name llg -Value Invoke-Eza-alF-git
 	Set-Alias -Name la -Value Invoke-Eza-aF
 	Set-Alias -Name l -Value Invoke-Eza-F
 	Set-Alias -Name lt -Value Invoke-Eza-tree
+	Set-Alias -Name ltg -Value Invoke-Eza-tree-git
 }
 
 if (Test-Command bat)
@@ -127,5 +146,31 @@ if (Test-Command bat)
 }
 
 Invoke-Expression (&starship init powershell)
+
+# Only wrap a fresh hook. A failed profile reload can leave our previous wrapper in place.
+$beforeFnmInit = ${function:Set-FnmOnLoad}
 fnm env --use-on-cd | Out-String | Invoke-Expression
+if ($env:FNM_VERSION_FILE_STRATEGY -eq 'local' -and ${function:Set-FnmOnLoad} -and ${function:Set-FnmOnLoad} -ne $beforeFnmInit)
+{
+	$global:fnmOnLoad = ${function:Set-FnmOnLoad}
+	function global:Set-FnmOnLoad
+	{
+		# A local package without engines cannot change Node versions. Escaped keys may contain \u.
+		try
+		{
+			if ((Test-Path -LiteralPath package.json -PathType Leaf) -and
+				-not (Test-Path -LiteralPath .nvmrc) -and -not (Test-Path -LiteralPath .node-version) -and
+				-not (Select-String -LiteralPath package.json -Pattern 'engines|\\u' -Quiet -ErrorAction Stop))
+			{
+				return
+			}
+		} catch
+		{
+			# Let fnm handle unreadable manifests.
+		}
+		& $global:fnmOnLoad
+	}
+}
+Remove-Variable beforeFnmInit
+
 Invoke-Expression (& { (zoxide init powershell | Out-String) })

@@ -23,11 +23,13 @@ tabline.setup({
   sections = {
     tabline_a = { 'mode' },
     tabline_b = { 'workspace' },
-    tabline_c = { ' ' },
+    -- Use format items for literal text. tabline treats a plain string as a component name and
+    -- searches the disk for that module on every render, because Lua does not cache a failed require.
+    tabline_c = { { Text = ' ' } },
     tab_active = {
       'index',
       { 'parent', padding = 0 },
-      '/',
+      { Text = '/' },
       { 'cwd', padding = { left = 0, right = 1 } },
       { 'zoomed', padding = 0 },
     },

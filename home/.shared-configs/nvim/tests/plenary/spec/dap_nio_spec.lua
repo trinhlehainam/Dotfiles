@@ -1,4 +1,4 @@
-describe('first-use Rust debugging inside neotest tasks', function()
+describe('debug adapter launches through nvim-dap', function()
   local saved, original, state, dap, nio, task
   local modules = {
     'mason-registry',
@@ -21,6 +21,8 @@ describe('first-use Rust debugging inside neotest tasks', function()
       vim.opt.runtimepath:append(path)
     end
     dap, nio = require('dap'), require('nio')
+    original.go = dap.adapters.go
+    original.literal = vim.env.DOTFILES_DAP_LITERAL
     original.attach, original.adapter = dap.attach, dap.adapters.codelldb
     original.rust_configs = dap.configurations.rust
     original.listeners = vim.deepcopy(dap.listeners.on_config)
@@ -47,6 +49,8 @@ describe('first-use Rust debugging inside neotest tasks', function()
       task.cancel()
     end
     dap.attach, dap.adapters.codelldb = original.attach, original.adapter
+    dap.adapters.go = original.go
+    vim.env.DOTFILES_DAP_LITERAL = original.literal
     dap.configurations.rust, vim.bo.filetype = original.rust_configs, original.ft
     dap.listeners.on_config = original.listeners
     vim.o.runtimepath, vim.g.rustaceanvim = original.runtimepath, original.rust
@@ -54,6 +58,33 @@ describe('first-use Rust debugging inside neotest tasks', function()
     for _, name in ipairs(modules) do
       package.loaded[name] = saved[name]
     end
+  end)
+
+  it('expands Go arguments once and resolves auto mode even after adapter replacement', function()
+    vim.env.DOTFILES_DAP_LITERAL = '${env:DOTFILES_DAP_LITERAL_2}'
+    local launches = {}
+    dap.adapters.go = function(_, config)
+      table.insert(launches, config)
+    end
+    local config = {
+      type = 'go',
+      name = 'Go test',
+      request = 'launch',
+      mode = 'auto',
+      program = '${workspaceFolder}/main_test.go',
+      args = { '${env:DOTFILES_DAP_LITERAL}' },
+    }
+    dap.run(config)
+    dap.run_last()
+    assert.is_true(vim.wait(1000, function()
+      return #launches == 2
+    end))
+    for _, launch in ipairs(launches) do
+      assert.equals('test', launch.mode)
+      assert.equals('${env:DOTFILES_DAP_LITERAL_2}', launch.args[1])
+    end
+    assert.equals('auto', config.mode)
+    assert.equals('${env:DOTFILES_DAP_LITERAL}', config.args[1])
   end)
 
   it('starts one session when F5 is pressed twice during installation', function()
