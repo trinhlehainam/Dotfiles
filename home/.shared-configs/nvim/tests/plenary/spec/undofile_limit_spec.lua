@@ -1,7 +1,16 @@
 describe('Undo files for large logs', function()
   local group = 'dotfiles-undofile-limit'
-  -- One line over 10 MiB and one well under it.
-  local huge = string.rep('x', 11 * 1024 * 1024)
+  -- A little over 10 MiB without the cost of rendering a single giant line.
+  local line = string.rep('x', 4095)
+  local line_count = 10 * 1024 * 1024 / (#line + 1) + 1 -- Include the newline.
+  local function large_log(first)
+    local lines = first and { first } or {}
+    for _ = 1, line_count do
+      lines[#lines + 1] = line
+    end
+    return lines
+  end
+
   local root
   local original
 
@@ -21,10 +30,6 @@ describe('Undo files for large logs', function()
 
   local function save()
     vim.cmd('silent write')
-  end
-
-  local function lines()
-    return vim.api.nvim_buf_get_lines(0, 0, -1, false)
   end
 
   -- Leave an undo file holding one change, then forget the buffer.
@@ -67,11 +72,11 @@ describe('Undo files for large logs', function()
     edit((with_history('small.log')))
     assert.is_true(vim.bo.undofile)
     vim.cmd('silent undo')
-    assert.same({ 'one' }, lines())
+    assert.same({ 'one' }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
   end)
 
   it('keeps undo within the session but writes no undo file for a large log', function()
-    local file = write('large.log', { huge })
+    local file = write('large.log', large_log())
     edit(file)
     assert.is_false(vim.bo.undofile)
 
@@ -79,14 +84,14 @@ describe('Undo files for large logs', function()
     save()
     assert.equals(0, vim.fn.filereadable(vim.fn.undofile(file)))
     vim.cmd('silent undo')
-    assert.equals(1, vim.api.nvim_buf_line_count(0))
-    assert.equals(#huge, #lines()[1])
+    assert.equals(line_count, vim.api.nvim_buf_line_count(0))
+    assert.equals(line, vim.api.nvim_buf_get_lines(0, 0, 1, false)[1])
     assert.equals(path('undo'), vim.go.undodir)
   end)
 
   it('applies to other buffers one at a time', function()
     local small = edit(write('small.log', { 'one' }))
-    local large = edit(write('large.log', { huge }))
+    local large = edit(write('large.log', large_log()))
     assert.is_true(vim.bo[small].undofile)
     assert.is_false(vim.bo[large].undofile)
     assert.is_true(vim.go.undofile)
@@ -95,7 +100,7 @@ describe('Undo files for large logs', function()
   it('excludes a file that grew before :edit!, until it is reopened', function()
     local file = write('reload.log', { 'one' })
     edit(file)
-    write('reload.log', { huge })
+    write('reload.log', large_log())
     vim.cmd('silent edit!')
     assert.is_false(vim.bo.undofile)
     write('reload.log', { 'one' })
@@ -107,7 +112,7 @@ describe('Undo files for large logs', function()
   end)
 
   it('keeps persistent undo for large source files, even when the name contains .log', function()
-    local file = write('app.log.ts', { 'original', huge })
+    local file = write('app.log.ts', large_log('original'))
     edit(file)
     assert.is_true(vim.bo.undofile)
     vim.api.nvim_buf_set_lines(0, 0, 1, false, { 'modified' })
@@ -121,7 +126,7 @@ describe('Undo files for large logs', function()
   it('keeps history when a log grows during an editing session', function()
     local file = write('growing.log', { 'original' })
     edit(file)
-    vim.api.nvim_buf_set_lines(0, 1, 1, false, { huge })
+    vim.api.nvim_buf_set_lines(0, 1, 1, false, large_log())
     save()
     assert.is_true(vim.bo.undofile)
     assert.equals(1, vim.fn.filereadable(vim.fn.undofile(file)))
@@ -135,14 +140,14 @@ describe('Undo files for large logs', function()
     vim.api.nvim_buf_set_lines(0, 1, 2, false, {})
     save()
     vim.cmd.bwipeout()
-    write('blank.log', { 'new', huge })
+    write('blank.log', large_log('new'))
 
     edit(file)
     assert.is_false(vim.bo.undofile)
     assert.same({}, vim.fn.undotree().entries)
     vim.cmd('silent! undo')
-    assert.equals('new', lines()[1])
-    assert.equals(2, vim.api.nvim_buf_line_count(0))
+    assert.equals('new', vim.api.nvim_buf_get_lines(0, 0, 1, false)[1])
+    assert.equals(1 + line_count, vim.api.nvim_buf_line_count(0))
   end)
 
   it('respects a local noundofile', function()
@@ -163,10 +168,10 @@ describe('Undo files for large logs', function()
       'noautocmd setlocal noundofile',
     }
     for _, command in ipairs(commands) do
-      local file = write('excluded.log', { 'one', huge })
+      local file = write('excluded.log', large_log('one'))
       edit(file)
       vim.cmd(command)
-      vim.api.nvim_buf_set_lines(0, 1, 2, false, {})
+      vim.api.nvim_buf_set_lines(0, 1, -1, false, {})
       save()
       assert.is_false(vim.bo.undofile, command)
       assert.equals(0, vim.fn.filereadable(vim.fn.undofile(file)), command)
@@ -178,7 +183,7 @@ describe('Undo files for large logs', function()
   end)
 
   it('respects undofile turned on for an excluded file', function()
-    local file = write('large.log', { huge })
+    local file = write('large.log', large_log())
     edit(file)
     vim.cmd('setlocal undofile')
     vim.api.nvim_buf_set_lines(0, 0, 0, false, { 'added' })
@@ -189,7 +194,7 @@ describe('Undo files for large logs', function()
 
   it('restores undodir and reports the error when the option cannot be changed', function()
     local buf = vim.api.nvim_create_buf(true, false)
-    vim.api.nvim_buf_set_name(buf, write('large.log', { huge }))
+    vim.api.nvim_buf_set_name(buf, write('large.log', large_log()))
     local autocmd = vim.api.nvim_get_autocmds({ group = group, event = 'BufReadPre' })[1]
     local bo = vim.bo
     vim.bo = setmetatable({}, {
@@ -210,7 +215,7 @@ describe('Undo files for large logs', function()
   end)
 
   it('measures the target of a symlink', function()
-    local target = write('large.log', { huge })
+    local target = write('large.log', large_log())
     local link = path('link.log')
     local linked = vim.uv.fs_symlink(target, link)
     if not linked then
@@ -234,7 +239,7 @@ describe('Undo files for large logs', function()
   end)
 
   it('applies to files restored from a session', function()
-    local small, large = write('small.log', { 'one' }), write('large.log', { huge })
+    local small, large = write('small.log', { 'one' }), write('large.log', large_log())
     local session = path('Session.vim')
     edit(small)
     vim.cmd('silent split ' .. vim.fn.fnameescape(large))
