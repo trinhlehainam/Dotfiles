@@ -2,7 +2,7 @@
 
 Use `<leader>ws` to save a session, `<leader>wr` to restore one and `<leader>wa` to toggle automatic saving. Auto-session can also restore a saved session at startup.
 
-When you open a `*.log` file larger than 10 MiB, undo works within the session. To keep new edits in the undo history across sessions, run `:setlocal undofile` before saving. Other filenames and logs that grow past the limit while you edit keep their usual behavior.
+When Neovim reads or reloads a `*.log` file larger than 10 MiB, it skips persistent undo. You can still undo edits in the current session. To load saved history and keep new edits across sessions, run `:setlocal undofile` before editing each time you reopen the log. Saving a log that grew past the limit does not turn off persistent undo. Other filenames keep their usual behavior.
 
 Markdown tables wrap in the source buffer with [render-markdown.nvim v8.14.0](https://github.com/MeanderingProgrammer/render-markdown.nvim/releases/tag/v8.14.0) or later. If an older session opens an empty Reader placeholder, close it with `:bdelete`, reopen the original Markdown file and save the session with `<leader>ws`.
 
