@@ -30,6 +30,12 @@ test("the Git index contains sources, never generated wrappers or the removal ma
   expect(files.toString().split("\0").filter(Boolean)).toEqual([]);
 });
 
+test("tracked Bun tests stay under the discovery root in bunfig.toml", () => {
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8" }).split("\0");
+  const testFile = /[._](?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
+  expect(tracked.filter(file => testFile.test(file) && !file.startsWith("scripts/"))).toEqual([]);
+});
+
 test("Git ignores generated wrappers and chezmoi deploys only the intended platform's files", () => {
   const temp = mkdtempSync(join(tmpdir(), "shared-tool-layout-"));
   const repo = join(temp, "repo");

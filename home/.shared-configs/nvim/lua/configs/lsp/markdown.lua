@@ -33,11 +33,6 @@ return {
           vim.fs.root(path, { '.git', '.moxide.toml' }) or vim.fs.dirname(path) or vim.fn.getcwd()
         )
       end,
-      reuse_client = function(client, config)
-        return client.name == config.name
-          and vim.fs.normalize(client.config.root_dir or '')
-            == vim.fs.normalize(config.root_dir or '')
-      end,
       on_init = function(client)
         local root = client.root_dir
         if not root or vim.fn.isdirectory(vim.fs.joinpath(root, '.obsidian')) == 0 then

@@ -164,6 +164,11 @@ local function match_association(path, bufnr)
   if matching_native then
     return
   end
+  -- Neovim can call this matcher before our BufNewFile handler, even for a
+  -- buffer created much earlier with :badd. The first FileType must be correct.
+  if bufnr and bufnr >= 0 and vim.bo[bufnr].filetype == '' then
+    project_json.forget_roots()
+  end
   local ft = resolve_project_filetype(path)
   if not ft or not bufnr or bufnr < 0 or vim.bo[bufnr].filetype == 'bigfile' then
     return ft

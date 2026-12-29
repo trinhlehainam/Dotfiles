@@ -291,3 +291,235 @@ describe('project root discovery', function()
     assert.is_nil(empty_root)
   end)
 end)
+
+describe('project root changes during a session', function()
+  local real_hrtime, real_root = vim.uv.hrtime, vim.fs.root
+  local base, file, now, walks
+
+  local function find(path)
+    return project_json.find_root_for_path(path)
+  end
+
+  local function add_marker(root, marker)
+    vim.fn.mkdir(h.join(root, marker), 'p')
+  end
+
+  ---Another program adds a project around open files. Neovim gets no event.
+  local function add_project(root, filetype, tab_size)
+    h.write_json(h.join(root, '.vscode', 'settings.json'), {
+      ['files.associations'] = { ['*.sample'] = filetype },
+      ['[lua]'] = { ['editor.tabSize'] = tab_size },
+    })
+  end
+
+  before_each(function()
+    h.reset_to_scratch()
+    project_json.invalidate()
+    base = vim.fs.normalize(vim.uv.fs_realpath(h.new_base()))
+    file = h.join(base, 'src', 'demo.lua')
+    h.write_file(file, '')
+
+    -- Time stands still unless a test moves it.
+    now, walks = real_hrtime(), 0
+    vim.uv.hrtime = function()
+      return now
+    end
+    vim.fs.root = function(...)
+      walks = walks + 1
+      return real_root(...)
+    end
+  end)
+
+  after_each(function()
+    vim.uv.hrtime, vim.fs.root = real_hrtime, real_root
+  end)
+
+  it('keeps a directory separate from its parent and its files', function()
+    add_marker(base, '.git')
+    local nested = h.join(base, 'nested')
+    add_marker(nested, '.vscode')
+
+    for _ = 1, 2 do
+      assert.equals(base, find(h.join(base, 'new.lua')))
+      assert.equals(nested, find(nested))
+      assert.equals(nested, find(h.join(nested, 'new.lua')))
+      assert.equals(base, find(base))
+    end
+  end)
+
+  it('finds added, nested and removed markers within a second', function()
+    local src = h.join(base, 'src')
+    local function later()
+      now = now + 1e9
+    end
+    assert.is_nil(find(file))
+
+    add_marker(base, '.git')
+    later()
+    assert.equals(base, find(file))
+
+    add_marker(src, '.jj')
+    later()
+    assert.equals(src, find(file))
+    assert.equals(src, find(src))
+
+    vim.fn.delete(h.join(src, '.jj'), 'd')
+    later()
+    assert.equals(base, find(file))
+
+    vim.fn.delete(h.join(base, '.git'), 'd')
+    later()
+    assert.is_nil(find(file))
+  end)
+
+  it('applies a new nested project when changed files are reloaded', function()
+    local pkg = h.join(base, 'pkg')
+    add_project(base, 'python', 3)
+    local lua, sample = h.join(pkg, 'a.lua'), h.join(pkg, 'x.sample')
+    h.write_file(lua, 'a\n')
+    h.write_file(sample, 'a\n')
+    -- checktime only reloads buffers that are shown in a window.
+    local sample_buf = h.edit(sample)
+    vim.cmd.split()
+    local lua_buf = h.edit(lua)
+    h.wait_for_filetype(sample_buf, 'python', 'outer association should apply')
+    assert.equals(3, vim.bo[lua_buf].shiftwidth)
+
+    add_project(pkg, 'php', 5)
+    h.write_file(lua, 'a\nchanged\n')
+    h.write_file(sample, 'a\nchanged\n')
+    vim.cmd('silent checktime')
+
+    vim.cmd.only()
+
+    assert.equals(2, vim.api.nvim_buf_line_count(lua_buf))
+    assert.equals(2, vim.api.nvim_buf_line_count(sample_buf))
+    assert.equals('php', vim.bo[sample_buf].filetype)
+    assert.equals(5, vim.bo[lua_buf].shiftwidth)
+  end)
+
+  it('sees a new nested project when creating a file in a cached directory', function()
+    local src = h.join(base, 'src')
+    add_project(base, 'python', 3)
+    -- Like :badd, create the buffer before loading it or caching a root.
+    local buf = vim.fn.bufadd(h.join(src, 'new.sample'))
+    assert.equals(base, find(file))
+
+    add_project(src, 'php', 5)
+    local detected = {}
+    local listener = vim.api.nvim_create_autocmd('FileType', {
+      callback = function(args)
+        table.insert(detected, args.match)
+      end,
+    })
+    vim.api.nvim_set_current_buf(buf)
+    vim.api.nvim_del_autocmd(listener)
+    -- A transient wrong FileType can already have started a language server.
+    assert.same({ 'php' }, detected)
+    assert.equals('php', vim.bo[buf].filetype)
+  end)
+
+  it('sees a new nested project when renaming a buffer in the same directory', function()
+    local src = h.join(base, 'src')
+    add_project(base, 'python', 3)
+    local buf = h.edit(h.join(src, 'old.sample'))
+    assert.equals('python', vim.bo[buf].filetype)
+
+    add_project(src, 'php', 5)
+    vim.api.nvim_buf_set_name(buf, h.join(src, 'new.sample'))
+    assert.equals('php', vim.bo[buf].filetype)
+  end)
+
+  it('applies a new nested project on the next save', function()
+    local pkg = h.join(base, 'pkg')
+    add_project(base, 'python', 3)
+    local lua = h.join(pkg, 'a.lua')
+    h.write_file(lua, '')
+    local buf = h.edit(lua)
+    vim.cmd('silent write')
+    assert.equals(base, project_json.find_root(buf))
+
+    add_project(pkg, 'php', 5)
+    vim.cmd('silent write')
+    assert.equals(pkg, project_json.find_root(buf))
+    vim.wait(1000, function()
+      return vim.bo[buf].shiftwidth == 5
+    end)
+    assert.equals(5, vim.bo[buf].shiftwidth)
+  end)
+
+  it('finds a marker after project settings are reloaded', function()
+    assert.is_nil(find(file))
+    add_marker(base, '.git')
+    h.reload()
+    assert.equals(base, find(file))
+  end)
+
+  it('walks once for an open, a save and a reload of many buffers', function()
+    add_project(base, 'python', 3)
+    local function settle()
+      local done = false
+      vim.schedule(function()
+        done = true
+      end)
+      vim.wait(1000, function()
+        return done
+      end)
+    end
+
+    h.edit(file)
+    settle()
+    assert.equals(1, walks)
+
+    walks = 0
+    vim.cmd('silent write')
+    settle()
+    assert.equals(1, walks)
+
+    for index = 1, 20 do
+      h.edit(h.join(base, 'src', index .. '.lua'))
+    end
+    settle()
+    walks = 0
+    h.reload()
+    assert.equals(1, walks)
+  end)
+
+  it('starts the lifetime when a slow walk ends', function()
+    add_marker(base, '.git')
+    vim.fs.root = function(...)
+      walks = walks + 1
+      now = now + 5e9
+      return real_root(...)
+    end
+    for _ = 1, 3 do
+      assert.equals(base, find(file))
+    end
+    assert.equals(1, walks)
+  end)
+
+  it('follows a buffer renamed into another project', function()
+    local from, to = h.join(base, 'from'), h.join(base, 'to')
+    add_marker(from, '.git')
+    add_marker(to, '.git')
+    local buf = h.edit(h.join(from, 'demo.lua'))
+    assert.equals(from, project_json.find_root(buf))
+    vim.cmd.file(vim.fn.fnameescape(h.join(to, 'demo.lua')))
+    assert.equals(to, project_json.find_root(buf))
+  end)
+
+  it('resolves relative paths and URL names from the current directory', function()
+    local previous = vim.fn.getcwd()
+    local results = {}
+    for _, name in ipairs({ 'one', 'two' }) do
+      local root = h.join(base, name)
+      add_marker(root, '.git')
+      vim.fn.chdir(root)
+      results[name] = { find('new.lua'), find('demo://host/new.lua') }
+    end
+    vim.fn.chdir(previous)
+    for name, roots in pairs(results) do
+      assert.same({ h.join(base, name), h.join(base, name) }, roots)
+    end
+  end)
+end)
