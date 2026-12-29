@@ -22,7 +22,7 @@ wezterm_test = tests/plenary/integration/wezterm_navigation_spec.lua \
 
 test: test-nvim
 ifeq ($(SPEC),)
-	$(call plenary,$(wezterm_test))
+test: test-wezterm
 endif
 
 test-nvim:
@@ -30,6 +30,7 @@ test-nvim:
 
 test-wezterm:
 	$(call plenary,$(wezterm_test))
+	$(call plenary,tests/plenary/integration/wezterm_executable_spec.lua dot_config/wezterm/utils/executable.lua)
 
 test-tmux:
 	$(call plenary,tests/plenary/integration/tmux_markers_spec.lua dot_tmux.conf dot_bashrc)
