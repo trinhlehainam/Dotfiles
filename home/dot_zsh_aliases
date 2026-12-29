@@ -43,3 +43,14 @@ if (( $+commands[rg] )); then
 else
   alias grep='/usr/bin/grep --color=auto'
 fi
+
+# Only a bare terminal launch can safely let tmux load plugins in the background.
+if [[ -o interactive ]] && (( $+commands[tmux] && ! $+aliases[tmux] && ! $+functions[tmux] )); then
+  function tmux {
+    if [[ $# == 0 && -t 0 && -t 1 ]]; then
+      DOTFILES_TMUX_INTERACTIVE=1 command tmux
+    else
+      command tmux "$@"
+    fi
+  }
+fi
