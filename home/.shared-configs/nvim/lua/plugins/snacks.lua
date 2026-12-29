@@ -1,5 +1,37 @@
 -- https://github.com/folke/snacks.nvim
 -- Snacks.nvim is a collection of small QoL plugins for Neovim
+
+-- Snacks sizes wrapped rows by dividing the line's display width by the
+-- window width. Neovim leaves a cell unused when a wide glyph won't fit.
+-- Account for that cell in the popup, keeping history untouched.
+local function notification_line(line, width, tabstop)
+  if line == '' then
+    return ' ' -- An empty line would count as zero rows.
+  end
+  local tabs = line:find('\t', 1, true)
+  if not tabs and (not line:find('[\128-\255]') or vim.fn.strdisplaywidth(line) <= width) then
+    return line
+  end
+  local chars = vim.fn.split(line, [[\zs]])
+  local col = 0
+  for i, char in ipairs(chars) do
+    local cells = vim.api.nvim_strwidth(char)
+    if char == '\t' then
+      -- Snacks measures in the sending buffer, which can have different tab
+      -- stops. Expand at the popup's current display column.
+      cells = tabstop - col % tabstop
+      chars[i] = (' '):rep(cells)
+    elseif cells == 2 and col % width == width - 1 then
+      -- A hard break can shrink the popup by one column. Fill the spare
+      -- cell instead when tab alignment depends on keeping the full width.
+      chars[i] = (tabs and ' ' or '\n') .. char
+      col = col + 1 -- Native wrapping counts the spare cell toward the next tab.
+    end
+    col = col + cells
+  end
+  return table.concat(chars)
+end
+
 return {
   'folke/snacks.nvim',
   priority = 1000,
@@ -72,12 +104,40 @@ return {
     -- ╰─────────────────────────────────────────────────────────╯
     -- Enable other useful snacks modules
     bigfile = { enabled = true },
-    notifier = { enabled = false }, -- using nvim-notify via noice
+    -- Noice sends notifications here.
+    notifier = {
+      enabled = true,
+      timeout = 5000,
+      padding = false, -- It would cut off the end of wrapped messages.
+      style = function(buf, notif, ctx)
+        -- Only lines longer than the configured maximum can wrap.
+        local max = ctx.notifier.opts.width.max
+        local width = math.max(1, math.floor(max < 1 and vim.o.columns * max or max))
+        local lines = vim.split(notif.msg, '\n', { plain = true })
+        local tabstop = vim.bo[buf].tabstop
+        for i, line in ipairs(lines) do
+          lines[i] = notification_line(line, width, tabstop)
+        end
+        local display = vim.tbl_extend('force', notif, { msg = table.concat(lines, '\n') })
+        ctx.notifier:get_render('compact')(buf, display, ctx)
+      end,
+    },
     quickfile = { enabled = true },
-    statuscolumn = { enabled = false }, -- using custom statuscolumn
     terminal = { enabled = true },
     image = { enabled = true },
+    styles = {
+      -- Repeated indentation would reduce the space available on wrapped rows.
+      -- Keep brackets that Markdown would hide.
+      notification = { wo = { wrap = true, breakindent = false, conceallevel = 0 } },
+    },
   },
+  config = function(_, opts)
+    local notify = vim.notify
+    require('snacks').setup(opts)
+    -- The notifier takes over vim.notify at once. Leave that to Noice, so that messages
+    -- from startup stay in :messages and in the Noice history.
+    vim.notify = notify
+  end,
 
   -- ╭─────────────────────────────────────────────────────────╮
   -- │                       Keymaps                           │
