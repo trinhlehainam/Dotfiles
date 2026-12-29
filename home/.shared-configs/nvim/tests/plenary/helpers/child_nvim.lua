@@ -150,6 +150,11 @@ local function run(root, opts, staged)
     init,
   }
   vim.list_extend(command, opts.files or {})
+  local timeout = 10000
+  if staged then
+    -- On Windows the revision checks alone can use most of the first 30 seconds.
+    timeout = vim.fn.has('win32') == 1 and 60000 or 30000
+  end
   local result = vim
     .system(command, {
       cwd = opts.cwd or root,
@@ -157,7 +162,7 @@ local function run(root, opts, staged)
       clear_env = true,
       text = true,
     })
-    :wait(staged and 30000 or 10000)
+    :wait(timeout)
 
   local path = root .. '/report.json'
   local report = vim.fn.filereadable(path) == 1 and vim.json.decode(vim.fn.readfile(path)[1])

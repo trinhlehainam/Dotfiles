@@ -110,8 +110,10 @@ for name, config in vim.spairs(require('configs.lsp').servers) do
 
   -- Server hooks replace the wildcard hooks. Run the project hooks first, so
   -- server on_init hooks see the project settings.
+  -- Each read of vim.lsp.config[name] searches runtimepath again, so read it once.
+  local resolved = vim.lsp.config[name]
   for hook, project_hook in pairs(project_hooks) do
-    local server_hook = vim.lsp.config[name][hook]
+    local server_hook = resolved[hook]
     if server_hook ~= project_hook then
       local callbacks = { project_hook }
       vim.list_extend(callbacks, type(server_hook) == 'table' and server_hook or { server_hook })
