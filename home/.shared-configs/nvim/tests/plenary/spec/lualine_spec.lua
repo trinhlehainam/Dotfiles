@@ -18,7 +18,9 @@ describe('lualine diff counts', function()
     vim.api.nvim_del_augroup_by_name('dotfiles-statusline-diff')
     package.loaded.lualine = original
     for _, buf in pairs({ bufnr, other }) do
-      vim.api.nvim_buf_delete(buf, { force = true })
+      if vim.api.nvim_buf_is_valid(buf) then
+        vim.api.nvim_buf_delete(buf, { force = true })
+      end
     end
     other = nil
   end)
@@ -99,13 +101,8 @@ describe('lualine diff counts', function()
       assert.equals(2, #jobs)
     end)
 
-    it('ignore a slow diff after another write', function()
-      vim.api.nvim_exec_autocmds('BufWritePost', { buffer = bufnr })
-      assert.equals(2, #jobs)
-      jobs[2].stdout(nil, 'patch\n@@ -0,0 +1,5 @@\n+new\n')
-      jobs[2].done({ code = 0 })
-      jobs[1].stdout(nil, 'patch\n@@ -0,0 +1 @@\n+old\n')
-      jobs[1].done({ code = 0 })
+    local function finish(job, result)
+      job.done(result)
       local drained = false
       vim.schedule(function()
         drained = true
@@ -113,6 +110,50 @@ describe('lualine diff counts', function()
       assert.is_true(vim.wait(1000, function()
         return drained
       end))
+    end
+
+    local function idle()
+      vim.api.nvim_exec_autocmds('CursorHold', { buffer = bufnr })
+    end
+
+    it('retry a failed diff and cache the next success', function()
+      finish(jobs[1], { code = 128 })
+      idle()
+      assert.equals(2, #jobs)
+      jobs[2].stdout(nil, 'patch\n@@ -0,0 +1 @@\n+new\n')
+      finish(jobs[2], { code = 0 })
+      assert.equals(1, counts().added)
+      idle()
+      assert.equals(2, #jobs)
+    end)
+
+    it('limit retries after a timeout or launch error until a write', function()
+      finish(jobs[1], { code = 124 })
+      local start, attempts = vim.system, 0
+      vim.system = function()
+        attempts = attempts + 1
+        error('Git unavailable')
+      end
+      for _ = 1, 5 do
+        idle()
+      end
+      assert.equals(2, attempts)
+      vim.system = start
+      vim.api.nvim_exec_autocmds('BufWritePost', { buffer = bufnr })
+      assert.equals(2, #jobs)
+      finish(jobs[2], { code = 0 })
+      idle()
+      assert.equals(2, #jobs)
+      assert.is_nil(counts())
+    end)
+
+    it('ignore a slow diff after another write', function()
+      vim.api.nvim_exec_autocmds('BufWritePost', { buffer = bufnr })
+      assert.equals(2, #jobs)
+      jobs[2].stdout(nil, 'patch\n@@ -0,0 +1,5 @@\n+new\n')
+      jobs[2].done({ code = 0 })
+      jobs[1].stdout(nil, 'patch\n@@ -0,0 +1 @@\n+old\n')
+      finish(jobs[1], { code = 0 })
       assert.same({ added = 5, modified = 0, removed = 0 }, counts())
     end)
   end)

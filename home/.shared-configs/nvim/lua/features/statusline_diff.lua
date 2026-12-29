@@ -13,7 +13,11 @@ end
 local function read_diff(buf, entry)
   local counts = { added = 0, modified = 0, removed = 0 }
   local tail = ''
-  local function collect(_, chunk)
+  local read_error = false
+  local function collect(err, chunk)
+    if err then
+      read_error = true
+    end
     if not chunk then
       return
     end
@@ -41,21 +45,27 @@ local function read_diff(buf, entry)
     '--',
     vim.fs.basename(entry.path),
   }
-  pcall(
+  local started = pcall(
     vim.system,
     cmd,
     { cwd = vim.fs.dirname(entry.path), stdout = collect, timeout = 10000 },
     vim.schedule_wrap(function(result)
-      if
-        cache[buf] == entry
-        and result.code == 0
-        and counts.added + counts.modified + counts.removed > 0
-      then
-        entry.counts = counts
-        require('lualine').refresh()
+      if cache[buf] ~= entry then
+        return
       end
+      if read_error or result.code ~= 0 or (result.signal or 0) ~= 0 then
+        entry.failed = true
+        return
+      end
+      if counts.added + counts.modified + counts.removed > 0 then
+        entry.counts = counts
+      end
+      require('lualine').refresh()
     end)
   )
+  if not started then
+    entry.failed = true
+  end
 end
 
 -- Gitsigns skips files over 40,000 lines. Raising that limit can stall typing for 240 ms.
@@ -82,10 +92,17 @@ local function refresh(buf, force)
     return
   end
   local key = { path, stamp(path), stamp(vim.env.GIT_INDEX_FILE or dir .. '/index') }
-  if not force and cache[buf] and vim.deep_equal(cache[buf].key, key) then
-    return
+  local previous = cache[buf]
+  local attempt = 1
+  if not force and previous and vim.deep_equal(previous.key, key) then
+    -- Retry a failed Git read on later events, at most twice for unchanged inputs.
+    -- Pending reads and successful empty diffs both stay cached.
+    if not previous.failed or previous.attempt >= 3 then
+      return
+    end
+    attempt = previous.attempt + 1
   end
-  local entry = { path = path, key = key }
+  local entry = { path = path, key = key, attempt = attempt }
   cache[buf] = entry
   read_diff(buf, entry)
 end
