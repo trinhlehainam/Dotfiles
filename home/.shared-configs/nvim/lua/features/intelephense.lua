@@ -628,6 +628,8 @@ vim.api.nvim_create_autocmd('LspProgress', {
       if state and (state.stale or state.awaiting_index == client_id) then
         state.stale = true
         state.awaiting_index = nil
+        -- Counts drawn during indexing can be just as incomplete as our own.
+        state.replaced[client_id] = nil
         schedule_unused_reference_refresh(bufnr, state, UNUSED_REFS_DELAY_MS)
       end
     end

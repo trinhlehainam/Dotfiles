@@ -433,7 +433,7 @@ describe('Intelephense unused reference diagnostics', function()
     assert_hint()
   end)
 
-  it('stops waiting for indexing that never reports its end', function()
+  it('uses fallback counts during indexing silence and corrects them on a late end', function()
     attach_indexed()
     share({})
     local now, offset = vim.uv.now, 0
@@ -441,7 +441,7 @@ describe('Intelephense unused reference diagnostics', function()
       return now() + offset
     end
     session.progress('begin')
-    edit()
+    edit('unused();')
     save()
     local waited = vim.wait(300, function()
       return #session.requests > 0
@@ -454,7 +454,10 @@ describe('Intelephense unused reference diagnostics', function()
     end)
     offset = 60000
     local ok, err = pcall(function()
+      -- The renderer can also have counted before the index was complete.
+      vim.lsp.codelens.enable(true, { bufnr = bufnr })
       share({ lens(1, 'unused', '0 References') })
+      share({ lens(1, 'unused') })
       assert_hint()
       save()
       assert_no_request(300)
@@ -464,7 +467,8 @@ describe('Intelephense unused reference diagnostics', function()
     assert.is_false(reported)
     assert.is_true(ok, err)
     session.progress('end')
-    share({ lens(1, 'unused', '1 Reference') })
+    share({ lens(1, 'unused') })
+    request(resolve_method, 'unused')(nil, lens(1, 'unused', '1 Reference'))
     assert.same({}, unused_diagnostics(bufnr))
   end)
 
