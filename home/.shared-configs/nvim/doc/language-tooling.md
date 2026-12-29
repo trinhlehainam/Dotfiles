@@ -12,6 +12,8 @@ Biome requires a `biome.json` or `biome.jsonc` file, or an `@biomejs/biome` depe
 
 PowerShell uses `pwsh` when available and falls back to Windows PowerShell on Windows. In a terminal, powershell.nvim provides the interactive console. Headless Windows sessions use [Editor Services over standard I/O](https://github.com/PowerShell/PowerShellEditorServices#standard-input-and-output) for language features without launching a console.
 
+On Windows, the built-in JavaScript, TypeScript, JSX, TSX and Vue formatters allow up to three seconds on save so prettierd has time to start. If formatting hangs, the save can wait that long. Adding prettierd to another filetype in project settings does not change its timeout. StyLua and rustywind run directly when their Mason launchers match the known templates. Other launchers and project arguments stay in effect.
+
 Shell scripts are not formatted on save, because automatic quoting can change what a script does. To opt in for a project, install `shfmt` or `shellharden` and list it under `filetypes.sh.formatters` in `.nvim/tooling.json`. [Project settings](project-settings.md)
 
 | Task | Command |
