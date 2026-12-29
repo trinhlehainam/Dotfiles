@@ -213,9 +213,9 @@ test.skipIf(!zsh)("optional integrations use native zsh and Atuin retains insert
     f.command("eza", ":");
     f.command("bat", ":");
     f.command("starship", 'test "$*" = "init zsh" || exit 1; printf "%s\\n" "PROMPT=starship"');
-    const result = f.run('bindkey -M viins ^R; print -r -- "$FZF_DEFAULT_COMMAND|$DELTA_FEATURES|$PROMPT|$aliases[lt]|$aliases[cat]"');
+    const result = f.run('bindkey -M viins ^R; print -r -- "$FZF_DEFAULT_COMMAND|$DELTA_FEATURES|$PROMPT|$aliases[ll]|$aliases[l]|$aliases[lt]|$aliases[llg]|$aliases[ltg]|$aliases[cat]"');
     expect(result.output).toContain('"^R" up-line-or-history');
-    expect(result.output).toContain("fd . --hidden --exclude .git|+side-by-side|starship|eza -alF --tree --level=2 --git --icons|bat --paging=never");
+    expect(result.output).toContain("fd . --hidden --exclude .git|+side-by-side|starship|eza -alF --icons --group-directories-first|eza -F --icons=auto|eza -alF --tree --level=2 --icons=auto|eza -alF --icons --group-directories-first --git|eza -alF --tree --level=2 --git --icons=auto|bat --paging=never");
     const vscode = f.run('print -r -- $PROMPT', false, { TERM_PROGRAM: "vscode" });
     expect(vscode.output).toContain("%1v");
   } finally { f.close(); }
