@@ -59,7 +59,7 @@ describe('Obsidian vault discovery', function()
 end)
 
 describe('Obsidian link completion', function()
-  local buf, original_buf, searches, cancelled, source, original_now, now
+  local buf, other, original_buf, searches, cancelled, source, original_now, now
 
   before_each(function()
     original_buf = vim.api.nvim_get_current_buf()
@@ -86,6 +86,10 @@ describe('Obsidian link completion', function()
     vim.uv.now = original_now
     vim.api.nvim_set_current_buf(original_buf)
     vim.api.nvim_buf_delete(buf, { force = true })
+    if other then
+      vim.api.nvim_buf_delete(other, { force = true })
+      other = nil
+    end
   end)
 
   -- Let the timer notice the current text, then move the clock.
@@ -99,7 +103,12 @@ describe('Obsidian link completion', function()
   local function type_text(text, after)
     vim.api.nvim_set_current_line(text .. (after or ' '))
     vim.api.nvim_win_set_cursor(0, { 1, #text })
-    return { id = 1, bufnr = buf, line = text .. ' ', cursor = { 1, #text } }
+    return {
+      id = 1,
+      bufnr = vim.api.nvim_get_current_buf(),
+      line = text .. ' ',
+      cursor = { 1, #text },
+    }
   end
 
   local function request(context)
@@ -134,6 +143,32 @@ describe('Obsidian link completion', function()
     pass(350)
     assert.equals(1, #searches)
     assert.equals(last.response, longer.response)
+  end)
+
+  it('keeps a settled prefix and suggestions within one buffer and link', function()
+    request(type_text('[[budget'))
+    pass(350)
+    request(type_text('[[budgets'))
+    type_text('[[budgets for')
+    pass(350)
+    assert.equals(1, #searches)
+
+    other = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_set_current_buf(other)
+    vim.b.obsidian_buffer = true
+    local first = request(type_text('[[budgets for'))
+    assert.equals(0, first.count)
+    local context = type_text('[[budgets for June')
+    pass(350)
+    assert.equals(1, first.count)
+    assert.is_nil(first.response)
+
+    context.id = 2
+    local second = request(context)
+    assert.equals(0, second.count)
+    pass(350)
+    assert.equals(1, second.count)
+    assert.same({ '[[budget ', '[[budgets for June ' }, searches)
   end)
 
   it('cancels a waiting or running search', function()

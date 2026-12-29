@@ -48,7 +48,7 @@ end
 
 local TYPING_PAUSE_MS = 300
 local POLL_MS = 50
-local previous, settled
+local active_link
 
 ---@param context blink.cmp.Context
 ---@return string|nil
@@ -68,17 +68,23 @@ end
 function M.complete_after_pause(source, context, callback)
   local requested = context.line:sub(1, context.cursor[2])
   if not vim.b[context.bufnr].obsidian_buffer or not requested:find('%[%[[^%[%]]+$') then
+    active_link = nil
     return source:get_completions(context, callback)
   end
 
+  -- Blink reuses an id while a link grows. Late callbacks must only update their own link.
+  if not active_link or active_link.bufnr ~= context.bufnr or active_link.id ~= context.id then
+    active_link = { bufnr = context.bufnr, id = context.id }
+  end
+  local link = active_link
   local function search()
     return source:get_completions(context, function(response)
-      previous = { id = context.id, response = response }
+      link.previous = response
       callback(response)
     end)
   end
-  local already_paused = requested == settled
-  settled = nil
+  local already_paused = requested == link.settled
+  link.settled = nil
   if already_paused then
     return search()
   end
@@ -120,8 +126,8 @@ function M.complete_after_pause(source, context, callback)
           cancel_search = search()
         else
           -- blink asks for the new text once this request ends. Keep its menu until then.
-          settled = text
-          callback(previous and previous.id == context.id and previous.response or nil)
+          link.settled = text
+          callback(text and link.previous or nil)
         end
       end
     end)
