@@ -69,6 +69,29 @@ describe('language tooling registry', function()
     end
   end)
 
+  it('leaves shell scripts alone on save, where a quoting fix can change what they do', function()
+    package.loaded['configs.lsp.bash'] = nil
+    local conform = package.loaded.conform
+    local options
+    package.loaded.conform = {
+      setup = function(opts)
+        options = opts
+      end,
+    }
+    package.loaded['configs.plugins.conform'] = nil
+    require('configs.plugins.conform')
+    package.loaded.conform = conform
+
+    local buf = vim.api.nvim_create_buf(false, true)
+    for _, filetype in ipairs({ 'sh', 'bash' }) do
+      vim.bo[buf].filetype = filetype
+      assert.is_nil(options.formatters_by_ft[filetype])
+      -- bashls would otherwise run shfmt wherever it is installed.
+      assert.equals('never', options.format_on_save(buf).lsp_format)
+    end
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
   local invalid_ownership = {
     {
       name = 'rejects competing server owners',

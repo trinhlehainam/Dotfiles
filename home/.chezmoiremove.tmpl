@@ -1,4 +1,4 @@
-# Retired Neovim agent integrations.
+# Retired Neovim agent integrations and plugins.
 # Keep separate from the generated .chezmoiremove so fresh checkouts also migrate.
 {{ if eq .chezmoi.os "windows" -}}
 AppData/Local/nvim/doc/herdr-worktrees.md
@@ -7,6 +7,7 @@ AppData/Local/nvim/lua/plugins/codex.lua
 AppData/Local/nvim/lua/plugins/copilot.lua
 AppData/Local/nvim/lua/plugins/herdr-context.lua
 AppData/Local/nvim/lua/plugins/opencode.lua
+AppData/Local/nvim/lua/plugins/log-highlight.lua
 {{ else -}}
 .config/nvim/doc/herdr-worktrees.md
 .config/nvim/lua/plugins/claudecode.lua
@@ -14,6 +15,7 @@ AppData/Local/nvim/lua/plugins/opencode.lua
 .config/nvim/lua/plugins/copilot.lua
 .config/nvim/lua/plugins/herdr-context.lua
 .config/nvim/lua/plugins/opencode.lua
+.config/nvim/lua/plugins/log-highlight.lua
 {{ end -}}
 
 # Retired agent notification and workmux integration files.

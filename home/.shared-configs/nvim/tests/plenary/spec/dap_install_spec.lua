@@ -28,7 +28,19 @@ describe('debug adapter installation', function()
     registry, state = require('fake_mason').new()
     package.loaded['mason-registry'] = registry
     package.loaded['mason-core.installer.InstallLocation'] = state.location
-    dap = { adapters = { coreclr = { command = 'plugin-owned' } }, configurations = {} }
+    dap = {
+      adapters = { coreclr = { command = 'plugin-owned' } },
+      configurations = {},
+      listeners = {
+        on_config = {
+          ['dap.expand_variable'] = function(config)
+            return vim.tbl_map(function(value)
+              return value == '${test}' and '/app/main_test.go' or value
+            end, config)
+          end,
+        },
+      },
+    }
     configs = { { type = 'python', name = 'Launch', request = 'launch' } }
     package.loaded.dap = dap
     package.loaded['mason-nvim-dap.mappings.source'] =
@@ -172,6 +184,26 @@ describe('debug adapter installation', function()
     end, configs[1])
     drain()
     assert.equals(1234, result.port)
+  end)
+
+  it('resolves the automatic mode of VS Code launch entries for Go', function()
+    -- neotest-golang replaces the adapter, so the mode must not depend on it.
+    dap.adapters.go = nil
+    local function mode(config)
+      config.type = config.type or 'go'
+      local before = vim.deepcopy(config)
+      local result = config
+      for _, listener in pairs(dap.listeners.on_config) do
+        result = listener(result)
+      end
+      assert.same(before, config) -- dap.run_last() uses the table again.
+      return result.mode
+    end
+    assert.equals('debug', mode({ mode = 'auto', program = '/app/main.go' }))
+    assert.equals('test', mode({ mode = 'auto', program = '/app/main_test.go' }))
+    assert.equals('test', mode({ mode = 'auto', program = '${test}' }))
+    assert.equals('exec', mode({ mode = 'exec', program = '/app/main' }))
+    assert.equals('auto', mode({ mode = 'auto', type = 'other' }))
   end)
 
   it('explains subsequent debug launches after an install failure', function()

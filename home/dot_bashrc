@@ -235,35 +235,34 @@ fi
 
 # WezTerm: set per-pane user vars (OSC 1337)
 # Ref: https://wezterm.org/config/lua/pane/get_user_vars.html
-__wezterm_set_user_var() {
-	if hash base64 2>/dev/null ; then
-		if [[ -z "$TMUX" ]] ; then
-			printf "\033]1337;SetUserVar=%s=%s\007" "$1" "$(echo -n "$2" | base64)"
-		else
-			# <https://github.com/tmux/tmux/wiki/FAQ#what-is-the-passthrough-escape-sequence-and-how-do-i-use-it>
-			# Note that you ALSO need to add "set -g allow-passthrough on" to your tmux.conf
-			printf "\033Ptmux;\033\033]1337;SetUserVar=%s=%s\007\033\\" "$1" "$(echo -n "$2" | base64)"
-		fi
+# Refresh on each prompt so detaching from remote tmux clears the marker too.
+# The only nonempty value is "true", encoded as dHJ1ZQ== in dot_tmux.conf.
+__wezterm_update_tmux() {
+	if [[ -z ${TMUX:-} ]]; then
+		printf '\033]1337;SetUserVar=IS_TMUX=\007'
+	else
+		# tmux passthrough requires allow-passthrough on.
+		printf '\033Ptmux;\033\033]1337;SetUserVar=IS_TMUX=dHJ1ZQ==\007\033\\'
 	fi
 }
-
-# Refresh on each prompt so detaching from remote tmux clears the marker too.
-__wezterm_update_tmux() {
-	__wezterm_set_user_var "IS_TMUX" "${TMUX:+true}"
-}
 __wezterm_update_tmux
-if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
-	PROMPT_COMMAND+=(__wezterm_update_tmux)
-else
-	PROMPT_COMMAND="${PROMPT_COMMAND-}"$'\n__wezterm_update_tmux'
+# A reload can leave existing array elements in place. Match whole hook lines.
+printf -v __wezterm_hooks '\n%s\n' "${PROMPT_COMMAND[@]-}"
+if [[ $__wezterm_hooks != *$'\n__wezterm_update_tmux\n'* ]]; then
+	if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a "* ]]; then
+		PROMPT_COMMAND+=(__wezterm_update_tmux)
+	else
+		PROMPT_COMMAND="${PROMPT_COMMAND-}"$'\n__wezterm_update_tmux'
+	fi
 fi
+unset __wezterm_hooks
 
 eval "$(zoxide init bash)"
 # fnm
 FNM_PATH="$HOME/.local/share/fnm"
 if [ -d "$FNM_PATH" ]; then
 	export PATH="$FNM_PATH:$PATH"
-	eval "$(fnm env)"
+	eval "$(fnm env --shell bash)"
 	__dotfiles_can_defer_completion fnm || eval "$(fnm completions --shell bash)"
 fi
 

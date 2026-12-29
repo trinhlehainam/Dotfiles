@@ -77,42 +77,69 @@ def run(base, case, trial, minimal, output, nvim, filename=None):
     terminal = bytearray()
     inserted = False
     result = None
+    last_snapshot = None
     launch_to_insert = None
     launch_to_edit = None
+    poll_interval = 0.005
+    terminal_open = True
     deadline = time.monotonic() + 20
     try:
-        while time.monotonic() < deadline:
-            if select.select([master], [], [], 0.005)[0]:
+        while terminal_open and time.monotonic() < deadline:
+            if select.select([master], [], [], poll_interval)[0]:
                 try:
-                    terminal.extend(os.read(master, 65536))
+                    chunk = os.read(master, 65536)
                 except OSError:
-                    break
-            if not result_path.exists():
+                    chunk = b''
+                terminal.extend(chunk)
+                # The final write may race with PTY shutdown. Read it once more.
+                terminal_open = bool(chunk)
+            # Redraws can wake this loop hundreds of times per report. Compare
+            # bytes so equal-sized writes on coarse clocks still get decoded.
+            try:
+                snapshot = result_path.read_bytes()
+            except FileNotFoundError:
+                continue
+            if snapshot == last_snapshot:
                 continue
             try:
-                result = json.loads(result_path.read_text())
-            except json.JSONDecodeError:
+                result = json.loads(snapshot)
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
+            last_snapshot = snapshot
             if 'ui_enter' in result['marks'] and not inserted:
-                os.write(master, b'iz')
+                if not terminal_open:
+                    break
+                try:
+                    os.write(master, b'iz')
+                except OSError:
+                    break
                 inserted = True
             if 'insert_ready' in result['marks'] and launch_to_insert is None:
                 launch_to_insert = (time.monotonic() - launch) * 1000
             if 'first_edit' in result['marks'] and launch_to_edit is None:
                 launch_to_edit = (time.monotonic() - launch) * 1000
+            if launch_to_insert is not None and launch_to_edit is not None:
+                # Further input timings come from Neovim, not the polling loop.
+                poll_interval = 0.1
             if 'runtime_done' in result['marks']:
                 break
-        if (result is None or 'runtime_done' not in result['marks'] or result['error']
+        if (not inserted or result is None or 'runtime_done' not in result['marks'] or result['error']
                 or launch_to_insert is None or launch_to_edit is None):
             raise RuntimeError(f'{prefix}: startup failed; inspect JSON and terminal capture')
         deadline = time.monotonic() + 5
         while process.poll() is None and time.monotonic() < deadline:
             if select.select([master], [], [], 0.01)[0]:
                 try:
-                    terminal.extend(os.read(master, 65536))
+                    chunk = os.read(master, 65536)
                 except OSError:
                     break
-        process.wait(timeout=1)
+                if not chunk:
+                    break
+                terminal.extend(chunk)
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f'{prefix}: Neovim did not exit; inspect terminal capture') from error
         if process.returncode:
             raise RuntimeError(f'{prefix}: Neovim exited with {process.returncode}')
     finally:
