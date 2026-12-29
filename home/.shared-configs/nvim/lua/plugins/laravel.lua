@@ -5,7 +5,7 @@ local filetypes = { 'php', 'blade' }
 
 return {
   'adalessa/laravel.nvim',
-  commit = 'a50d0e9e846841a8c24dc517a66286031ec5ac90', -- features/laravel_reuse.lua was tested with this revision.
+  commit = 'a50d0e9e846841a8c24dc517a66286031ec5ac90', -- See the view loader contract in tests/README.md.
   dependencies = {
     'MunifTanjim/nui.nvim',
     'nvim-lua/plenary.nvim',
@@ -122,9 +122,16 @@ return {
     },
     user_providers = {
       {
-        name = 'dotfiles.reuse',
+        name = 'dotfiles.views',
         register = function(app)
-          require('features.laravel_reuse').register(app)
+          -- This revision makes a fresh loader on each request. A retained watcher
+          -- would rerun PHP for every old request whenever a Blade file changes.
+          app:bind('dotfiles.views_loader', 'laravel.loaders.views_loader')
+          app:bindIf('laravel.loaders.views_loader', function()
+            return app('dotfiles.views_loader', {
+              ['laravel.core.watcher'] = { register = function() end },
+            })
+          end)
         end,
       },
     },
