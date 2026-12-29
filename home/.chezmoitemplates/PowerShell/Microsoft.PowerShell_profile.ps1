@@ -96,6 +96,13 @@ if (Test-Command eza)
 	# PowerShell drops a bare -- here; list a folder named -a with: ll '--' -a, or ll .\-a
 	function Invoke-Eza
 	{
+		# Translate common PowerShell ls switches. After a quoted -- every argument is a path.
+		for ($i = 0; $i -lt $args.Count; $i++)
+		{
+			if ($args[$i] -eq '--') { break }
+			if ($args[$i] -eq '-Force') { $args[$i] = '--all' }
+			if ($args[$i] -eq '-Recurse') { $args[$i] = '--recurse' }
+		}
 		eza --icons=auto @args
 	}
 	function Invoke-Eza-alF

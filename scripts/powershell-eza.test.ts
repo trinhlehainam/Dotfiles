@@ -24,11 +24,15 @@ $block = $ast.Find({
 . ([scriptblock]::Create($block.Substring(1, $block.Length - 2)))
 foreach ($name in 'ls', 'll', 'llg', 'la', 'l', 'lt', 'ltg') { & $name --sort=size src }
 ll '--' -a
+ls -Force src -Recurse
+ls -reCURse -FORCE -F
+ls '--' -Force
 `);
     const result = Bun.spawnSync([pwsh!, "-NoLogo", "-NoProfile", "-File", check, profile], {
       stdin: "ignore",
       env: { ...process.env, PATH: `${temp}${delimiter}${process.env.PATH}` },
     });
+    expect(result.exitCode).toBe(0);
     expect(result.stderr.toString()).toBe("");
     expect(result.stdout.toString().trim().split(/\r?\n/)).toEqual([
       "--icons=auto --sort=size src",
@@ -39,6 +43,9 @@ ll '--' -a
       "-alF --tree --level=2 --icons=auto --sort=size src",
       "-alF --tree --level=2 --git --icons=auto --sort=size src",
       "-alF --icons=auto -- -a",
+      "--icons=auto --all src --recurse",
+      "--icons=auto --recurse --all -F",
+      "--icons=auto -- -Force",
     ]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
