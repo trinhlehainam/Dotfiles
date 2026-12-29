@@ -34,7 +34,7 @@ test-wezterm:
 
 test-tmux:
 	$(call plenary,tests/plenary/integration/tmux_markers_spec.lua dot_tmux.conf dot_bashrc)
-	$(call plenary,tests/plenary/integration/tmux_startup_spec.lua dot_tmux.conf dot_bash_aliases)
+	$(call plenary,tests/plenary/integration/tmux_startup_spec.lua dot_tmux.conf dot_bash_aliases dot_zsh_aliases)
 
 test-ci:
 	sh tests/run-ci.sh

@@ -66,19 +66,25 @@ describe('tmux plugin startup', function()
     vim.fn.delete(home, 'rf')
   end)
 
-  local function launch(command)
+  local function launch(command, shell)
+    shell = shell or 'bash'
+    local clean = shell == 'zsh' and '-f' or '--norc'
     output = ''
-    client = vim.fn.jobstart(
-      { 'bash', '--norc', '-ic', '. "$1"; ' .. command, 'bash', repo_home .. '/dot_bash_aliases' },
-      {
-        pty = true,
-        env = env,
-        clear_env = true,
-        on_stdout = function(_, data)
-          output = output .. table.concat(data, '\n')
-        end,
-      }
-    )
+    client = vim.fn.jobstart({
+      shell,
+      clean,
+      '-ic',
+      '. "$1"; ' .. command,
+      shell,
+      repo_home .. '/dot_' .. shell .. '_aliases',
+    }, {
+      pty = true,
+      env = env,
+      clear_env = true,
+      on_stdout = function(_, data)
+        output = output .. table.concat(data, '\n')
+      end,
+    })
     assert.is_true(client > 0)
   end
 
@@ -110,6 +116,40 @@ describe('tmux plugin startup', function()
   local function check_overrides()
     assert.equals('fg=red', vim.trim(tmux('show-options', '-gv', 'status-style').stdout))
     assert.matches('display%-message mine', tmux('list-keys', '-T', 'prefix').stdout)
+  end
+
+  for _, shell in ipairs({ 'bash', 'zsh' }) do
+    if vim.fn.executable(shell) == 1 then
+      it(shell .. ' marks only a bare terminal launch and respects custom commands', function()
+        script('bin/tmux', {
+          '#!/bin/sh',
+          'echo "${DOTFILES_TMUX_INTERACTIVE:-wait}" >> "$HOME/calls"',
+        })
+        launch(
+          [[
+          tmux
+          tmux -V
+          tmux </dev/null
+          tmux >/dev/null
+          function tmux { echo custom >> "$HOME/calls"; }
+          . "$1"
+          tmux
+          unset -f tmux
+          alias tmux=true
+          . "$1"
+          unalias tmux
+          tmux
+          touch "$HOME/recorded"
+        ]],
+          shell
+        )
+        wait_for_file('recorded')
+        assert.same(
+          { '1', 'wait', 'wait', 'wait', 'custom', 'wait' },
+          vim.fn.readfile(home .. '/calls')
+        )
+      end)
+    end
   end
 
   it('draws a bare interactive launch before plugins finish', function()
@@ -187,10 +227,13 @@ describe('tmux plugin startup', function()
     start()
     finish()
     vim.fn.delete(home .. '/.tmux/plugins/tpm/tpm')
-    tmux('source-file', home .. '/.tmux.conf')
+    vim.fn.chansend(client, '\1r')
     assert.is_true(vim.wait(5000, function()
-      return tmux('show-messages').stdout:find('TPM failed to load (exit status 127)', 1, true)
-        ~= nil
+      return output:find('TPM failed to load (exit status 127)', 1, true) ~= nil
+    end, 20))
+    -- A trailing success notice used to replace the error within a few milliseconds.
+    assert.is_false(vim.wait(250, function()
+      return output:find('Reloaded .tmux.conf', 1, true) ~= nil
     end, 20))
     assert.equals('', vim.trim(tmux('display-message', '-p', '#{pane_mode}').stdout))
   end)
