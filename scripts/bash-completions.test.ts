@@ -61,7 +61,7 @@ function fixture({ tools = ["brew", "uv", "uvx", "fnm"], realFzf = false, bashCo
     return result.stdout.toString() + result.stderr.toString();
   };
   return {
-    home, prefix, run, env,
+    home, prefix, run, env, command,
     /** Adds a completion file and, by default, the Homebrew command it is named after. */
     completion(name: string, body: string, hasCommand = true) {
       if (hasCommand) command(name, ":");
@@ -110,6 +110,36 @@ lazyTest("completions load on the first TAB and stay loaded", () => {
       "uv uv-first ", "uv uv-first ", "uvx uvx-first ", "fnm fnm-first ",
     ]);
     expect(f.loads()).toEqual(["alpha", "multi", "nohup", "uv", "uvx", "fnm"]);
+  } finally { f.close(); }
+});
+
+lazyTest("uv completions ignore a broken project and keep explicit relative config paths", () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.home, "project"));
+    writeFileSync(join(f.home, "project/uv.toml"), "broken = [");
+    writeFileSync(join(f.home, "project/explicit.toml"), "offline = true");
+    for (const name of ["uv", "uvx"]) {
+      f.command(name, `[ ! -f uv.toml ] || [ "$UV_NO_CONFIG" = 1 ] || exit 2
+        [ -r "$UV_CONFIG_FILE" ] || exit 2
+        echo 'complete -W ${name}-first ${name}'`);
+    }
+    expect(f.tab(["uv uv-", "uvx uvx-"], "cd project; export UV_CONFIG_FILE=explicit.toml")).toEqual([
+      "uv uv-first ", "uvx uvx-first ",
+    ]);
+  } finally { f.close(); }
+});
+
+lazyTest("a failed generator cannot install a partial script or block later attempts", () => {
+  const f = fixture();
+  try {
+    f.command("uv", `if [ ! -f attempted ]; then
+        touch attempted
+        echo 'complete -W partial uv'
+        exit 2
+      fi
+      echo 'complete -W ready uv'`);
+    expect(f.tab(["uv par", "uv rea"])).toEqual(["uv par", "uv ready "]);
   } finally { f.close(); }
 });
 

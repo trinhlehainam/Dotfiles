@@ -307,10 +307,10 @@ if [ -d "$HOME/.local/bin" ]; then
 fi
 
 if command -v uv &>/dev/null; then
-	__dotfiles_can_defer_completion uv || eval "$(uv generate-shell-completion bash)"
+	__dotfiles_can_defer_completion uv || eval "$(UV_NO_CONFIG=1 uv generate-shell-completion bash)"
 fi
 if command -v uvx &>/dev/null; then
-	__dotfiles_can_defer_completion uvx || eval "$(uvx --generate-shell-completion bash)"
+	__dotfiles_can_defer_completion uvx || eval "$(UV_NO_CONFIG=1 uvx --generate-shell-completion bash)"
 fi
 unset -f __dotfiles_can_defer_completion
 # Python
