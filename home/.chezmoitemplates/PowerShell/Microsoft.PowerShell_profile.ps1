@@ -146,5 +146,31 @@ if (Test-Command bat)
 }
 
 Invoke-Expression (&starship init powershell)
+
+# Only wrap a fresh hook. A failed profile reload can leave our previous wrapper in place.
+$beforeFnmInit = ${function:Set-FnmOnLoad}
 fnm env --use-on-cd | Out-String | Invoke-Expression
+if ($env:FNM_VERSION_FILE_STRATEGY -eq 'local' -and ${function:Set-FnmOnLoad} -and ${function:Set-FnmOnLoad} -ne $beforeFnmInit)
+{
+	$global:fnmOnLoad = ${function:Set-FnmOnLoad}
+	function global:Set-FnmOnLoad
+	{
+		# A local package without engines cannot change Node versions. Escaped keys may contain \u.
+		try
+		{
+			if ((Test-Path -LiteralPath package.json -PathType Leaf) -and
+				-not (Test-Path -LiteralPath .nvmrc) -and -not (Test-Path -LiteralPath .node-version) -and
+				-not (Select-String -LiteralPath package.json -Pattern 'engines|\\u' -Quiet -ErrorAction Stop))
+			{
+				return
+			}
+		} catch
+		{
+			# Let fnm handle unreadable manifests.
+		}
+		& $global:fnmOnLoad
+	}
+}
+Remove-Variable beforeFnmInit
+
 Invoke-Expression (& { (zoxide init powershell | Out-String) })
