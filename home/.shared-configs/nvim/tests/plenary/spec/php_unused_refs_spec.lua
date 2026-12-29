@@ -51,7 +51,12 @@ describe('Intelephense unused reference diagnostics', function()
         cmd = transport,
         name = 'intelephense',
       }),
-      { bufnr = bufnr }
+      {
+        bufnr = bufnr,
+        reuse_client = function()
+          return false
+        end,
+      }
     ))
     client = assert(vim.lsp.get_client_by_id(id))
     session = sessions[1]
@@ -398,39 +403,44 @@ describe('Intelephense unused reference diagnostics', function()
     assert_hint()
   end)
 
+  -- Either server can receive the request. Keep that one current and return the other.
+  local function attach_replacement(start_server)
+    local other, other_session = client, session
+    start_server()
+    save()
+    assert.is_true(vim.wait(4000, function()
+      return #other_session.requests + #session.requests > 0
+    end))
+    if #other_session.requests > 0 then
+      other, client = client, other
+      other_session, session = session, other_session
+    end
+    return other, other_session
+  end
+
   it('starts again through another server when the counting one stops', function()
     attach_indexed()
-    local stopped, stopped_session = client, session
     request(lens_method)
-    local transport, sessions = server(
-      { codeLensProvider = { resolveProvider = true } },
-      function() end
-    )
-    local id = assert(
-      vim.lsp.start(vim.tbl_extend('force', config, { cmd = transport, name = 'intelephense' }), {
-        bufnr = bufnr,
-        reuse_client = function()
-          return false
-        end,
-      })
-    )
-    client, session = assert(vim.lsp.get_client_by_id(id)), sessions[1]
-    assert.is_true(vim.wait(1000, function()
-      return vim.lsp.buf_is_attached(bufnr, id)
-    end))
-    session.progress('begin')
-    session.progress('end')
-    -- Stop whichever server the refresh asked, before it answers.
-    assert.is_true(vim.wait(4000, function()
-      return #stopped_session.requests + #session.requests > 0
-    end))
-    if #session.requests > 0 then
-      stopped, client = client, stopped
-      stopped_session, session = session, stopped_session
-    end
-    stopped:stop(true)
+    local replacement, next_session = attach_replacement(attach_indexed)
+    client:stop(true)
+    client, session = replacement, next_session
     share({ lens(1, 'unused', '0 References') })
     assert_hint()
+  end)
+
+  it('rechecks provisional counts when the counting server stops before indexing ends', function()
+    attach()
+    local replacement, next_session = attach_replacement(attach)
+    share({ lens(1, 'unused', '0 References') })
+    assert_hint()
+    client:stop(true)
+    client, session = replacement, next_session
+    session.progress('begin')
+    session.progress('end')
+    share({ lens(1, 'unused', '1 Reference') })
+    assert.same({}, unused_diagnostics(bufnr))
+    save()
+    assert_no_request(300)
   end)
 
   it('uses fallback counts during indexing silence and corrects them on a late end', function()

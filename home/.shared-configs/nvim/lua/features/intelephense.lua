@@ -529,8 +529,10 @@ local function attach_unused_reference_updates_once(bufnr)
       if not has_active_client_in_buffer(args.buf) then
         clear_unused_reference_state(args.buf)
         clear_unused_reference_diagnostics(args.buf)
-      elseif state.stale then
-        -- Another server takes over a refresh that this one left unanswered.
+      elseif state.stale or state.awaiting_index == client_id then
+        -- A replacement must finish unanswered requests or correct provisional counts.
+        state.stale = true
+        state.awaiting_index = nil
         schedule_unused_reference_refresh(args.buf, state, UNUSED_REFS_DELAY_MS)
       end
 
