@@ -13,6 +13,16 @@ local ROOT_MARKERS = { { '.git', '.jj', '.nvim', '.vscode' } }
 ---@type table<string, table>
 local json_cache = {}
 
+-- One open or save looks up the same root several times, and each walk can block
+-- for tens of milliseconds on a slow filesystem. Trust results only briefly,
+-- because other programs can add or remove markers without Neovim noticing.
+local ROOT_LIFETIME_NS = 1e9
+---Roots by absolute path; false records that no marker was found.
+---@type table<string, string|false>
+local roots = {}
+---@type number|nil
+local roots_expire
+
 ---@param root string
 ---@param relpath string
 ---@return string
@@ -33,6 +43,11 @@ function M.read_text_file(path)
   return data
 end
 
+function M.forget_roots()
+  roots = {}
+  roots_expire = nil
+end
+
 ---@param path string
 ---@return string|nil
 function M.find_root_for_path(path)
@@ -40,7 +55,29 @@ function M.find_root_for_path(path)
     return nil
   end
 
-  return vim.fs.root(path, ROOT_MARKERS)
+  -- vim.fs.root resolves URLs itself, often from the current directory. Drive
+  -- letters are a single character, so they do not look like a scheme here.
+  if path:match('^%a[%w+.-]+:') then
+    return vim.fs.root(path, ROOT_MARKERS)
+  end
+
+  if roots_expire and vim.uv.hrtime() >= roots_expire then
+    M.forget_roots()
+  end
+
+  path = vim.fs.abspath(path)
+  if roots[path] == nil then
+    -- Files in one directory share its walk. A directory can be a root itself.
+    local stat = vim.uv.fs_stat(path)
+    local dir = stat and stat.type == 'directory' and path or vim.fs.dirname(path)
+    if roots[dir] == nil then
+      roots[dir] = vim.fs.root(dir, ROOT_MARKERS) or false
+      -- Count from the end of the first walk, however long it took.
+      roots_expire = roots_expire or vim.uv.hrtime() + ROOT_LIFETIME_NS
+    end
+    roots[path] = roots[dir]
+  end
+  return roots[path] or nil
 end
 
 ---@param path string
@@ -98,6 +135,7 @@ end
 
 ---@param root? string
 function M.invalidate(root)
+  M.forget_roots()
   if not root then
     json_cache = {}
     return
