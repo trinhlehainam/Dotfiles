@@ -69,16 +69,25 @@ function M.find(bufnr, markers, dependency)
 end
 
 ---@param path string
----@param on_done fun(text?: string)
-local function read_file(path, on_done)
-  vim.uv.fs_open(path, 'r', 0, function(_, fd)
-    if not fd then
-      return on_done()
+---@param name string
+---@param on_done fun(found: boolean)
+local function check_manifest(path, name, on_done)
+  vim.uv.fs_stat(path, function(_, stat)
+    if not stat or stat.type ~= 'file' then
+      return on_done(false)
     end
-    vim.uv.fs_fstat(fd, function(_, stat)
-      vim.uv.fs_read(fd, stat and stat.size or 0, 0, function(_, text)
+    -- Decoding JSON runs on the editor thread. Let the tool decide for large manifests.
+    if stat.size > 1024 * 1024 then
+      return on_done(true)
+    end
+    vim.uv.fs_open(path, 'r', 0, function(_, fd)
+      if not fd then
+        return on_done(false)
+      end
+      vim.uv.fs_read(fd, stat.size, 0, function(_, text)
         vim.uv.fs_close(fd, function()
-          on_done(text)
+          local dependency, package = has_dependency(text or '', name)
+          on_done(dependency or (package ~= nil and package[name] ~= nil))
         end)
       end)
     end)
@@ -119,10 +128,7 @@ function M.is_configured(path, markers, name, on_done)
         finish(stat ~= nil)
       end)
     end
-    read_file(prefix .. 'package.json', function(text)
-      local dependency, package = has_dependency(text or '', name)
-      finish(dependency or (package ~= nil and package[name] ~= nil))
-    end)
+    check_manifest(prefix .. 'package.json', name, finish)
   end
   visit(1)
 end

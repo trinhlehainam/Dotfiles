@@ -101,7 +101,12 @@ describe('optional language project detection', function()
     end, 1)
     vim.fs.parents, vim.uv.fs_stat = original_parents, original_stat
     assert.is_false(configured)
-    assert.same({ '//server/share/.toolrc', '//server/.toolrc' }, probed)
+    assert.same({
+      '//server/share/.toolrc',
+      '//server/share/package.json',
+      '//server/.toolrc',
+      '//server/package.json',
+    }, probed)
   end)
 
   it('preserves upstream Biome monorepo roots and the project-pinned binary', function()

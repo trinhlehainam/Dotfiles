@@ -25,7 +25,7 @@ Shell scripts are not formatted on save, because automatic quoting can change wh
 | Install or update all configured tools | `:MasonToolsInstall` or `:MasonToolsUpdate` |
 | Update installed parsers | `:TSUpdate` |
 
-Markuplint needs a config and a parser for JSX, TSX and Vue, so it runs on save only where a project configures it: a `.markuplintrc` or `markuplint.config.*` file, or a `markuplint` key or dependency in `package.json`, in the file's directory or any parent. It also runs when `.nvim/tooling.json` lists it as a linter or changes its arguments. `:Lint` always runs it.
+For JSX, TSX and Vue, saving runs Markuplint when a parent folder contains a Markuplint config or a `package.json` with a `markuplint` key or dependency. For manifests larger than 1 MiB, the editor lets Markuplint decide. Listing the linter or changing its arguments in `.nvim/tooling.json` also enables it. Use `:Lint` to run the configured linters manually.
 
 By default, nvim-lint skips `php`, `sh` and `bash` buffers on save. When linting on save is enabled for the session, set `lint_on_save` under `defaults` or a filetype in `.nvim/tooling.json` to override the language default. [Project settings](project-settings.md)
 

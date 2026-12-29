@@ -28,6 +28,8 @@ local markuplint_configs = {
 
 local enabled = true
 local group = vim.api.nvim_create_augroup('nvim-lint', { clear = true })
+-- Only the latest save in a buffer may start Markuplint or clear its diagnostics.
+local pending = {}
 
 ---Use an exact filetype match, otherwise merge components (e.g. yaml.ansible).
 ---@param filetype string
@@ -105,11 +107,8 @@ local function run_linters(bufnr, names, accept)
     -- Skip missing executables during first-use installation; preserve other errors.
     lint.try_lint(names, {
       filter = function(linter)
-        if accept and not accept(linter) then
-          return false
-        end
         local cmd = type(linter.cmd) == 'function' and linter.cmd() or linter.cmd
-        return vim.fn.executable(cmd) == 1
+        return vim.fn.executable(cmd) == 1 and (not accept or accept(linter))
       end,
     })
   end)
@@ -119,16 +118,18 @@ end
 ---@param bufnr integer
 local function lint_configured_markuplint(bufnr)
   local path = vim.api.nvim_buf_get_name(bufnr)
+  local request = {}
+  pending[bufnr] = request
   require('utils.tool_root').is_configured(
     path,
     markuplint_configs,
     'markuplint',
     function(configured)
-      if
-        not enabled
-        or not vim.api.nvim_buf_is_loaded(bufnr)
-        or vim.api.nvim_buf_get_name(bufnr) ~= path
-      then
+      if pending[bufnr] ~= request then
+        return
+      end
+      pending[bufnr] = nil
+      if not vim.api.nvim_buf_is_loaded(bufnr) or vim.api.nvim_buf_get_name(bufnr) ~= path then
         return
       end
       if configured then
@@ -143,6 +144,7 @@ end
 
 ---@param bufnr integer
 local function auto_lint(bufnr)
+  pending[bufnr] = nil
   if not enabled then
     return
   end
@@ -182,6 +184,13 @@ vim.api.nvim_create_autocmd('BufWritePost', {
   end,
 })
 
+vim.api.nvim_create_autocmd('BufUnload', {
+  group = group,
+  callback = function(args)
+    pending[args.buf] = nil
+  end,
+})
+
 ---@param name string
 ---@param fn string|fun(args: vim.api.keyset.create_user_command.command_args)
 ---@param opts vim.api.keyset.user_command
@@ -195,6 +204,7 @@ end
 
 create_user_command('Lint', function()
   local bufnr = vim.api.nvim_get_current_buf()
+  pending[bufnr] = nil
   local ft_linters = linters_for_buf(bufnr)
   if #ft_linters == 0 then
     return
@@ -206,6 +216,9 @@ end, { desc = 'Run linters for current buffer' })
 ---@param value boolean
 local function set_enabled(value)
   enabled = value
+  if not enabled then
+    pending = {}
+  end
   log.info('Auto linting ' .. (enabled and 'enabled' or 'disabled'), 'nvim-lint')
 end
 

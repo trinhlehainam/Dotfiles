@@ -5,6 +5,7 @@ describe('Markuplint on save', function()
     'configs.project',
     'lint',
     'lint.linters.markuplint',
+    'utils.tool_root',
   }
   local original_modules, base, repo, bufnr, runs, project_linters, linter
 
@@ -138,6 +139,12 @@ describe('Markuplint on save', function()
     assert.same({ 'markuplint' }, save())
   end)
 
+  it('lets the linter decide for a manifest too large to decode on save', function()
+    open(repo .. '/a.tsx')
+    write(repo .. '/package.json', '{"description":"' .. string.rep('x', 1024 * 1024) .. '"}')
+    assert.same({ 'markuplint' }, save())
+  end)
+
   it('finds a config above the repository, as Markuplint does', function()
     write(base .. '/.markuplintrc', '{}')
     open(repo .. '/src/a.tsx')
@@ -182,21 +189,51 @@ describe('Markuplint on save', function()
     assert.same({ 'markuplint' }, runs)
   end)
 
-  it('does not start after automatic linting is turned off during the lookup', function()
-    write(repo .. '/.markuplintrc', '{}')
+  local function delay_lookups()
     open(repo .. '/a.tsx')
-    local finish
-    local tool_root = require('utils.tool_root')
-    local is_configured = tool_root.is_configured
-    tool_root.is_configured = function(_, _, _, on_done)
-      finish = on_done
-    end
     runs = {}
-    vim.api.nvim_exec_autocmds('BufWritePost', { group = 'nvim-lint', buffer = bufnr })
-    tool_root.is_configured = is_configured
-    vim.cmd('silent LintDisable')
-    finish(true)
+    local callbacks = {}
+    package.loaded['utils.tool_root'] = {
+      is_configured = function(_, _, _, on_done)
+        table.insert(callbacks, on_done)
+      end,
+    }
+    return callbacks
+  end
 
+  local function write_buffer()
+    vim.api.nvim_exec_autocmds('BufWritePost', { group = 'nvim-lint', buffer = bufnr })
+  end
+
+  it('ignores an old lookup that would clear diagnostics from a newer save', function()
+    local finish = delay_lookups()
+    write_buffer()
+    write_buffer()
+    finish[2](true)
+    local ns = vim.api.nvim_create_namespace('markuplint')
+    vim.diagnostic.set(ns, bufnr, { { lnum = 0, col = 0, message = 'new' } })
+    finish[1](false)
+    assert.same({ 'markuplint' }, runs)
+    assert.equals(1, #vim.diagnostic.get(bufnr, { namespace = ns }))
+  end)
+
+  it('drops pending checks when a manual run or a disable supersedes a save', function()
+    local finish = delay_lookups()
+    write_buffer()
+    vim.api.nvim_buf_call(bufnr, vim.cmd.Lint)
+    finish[1](true)
+    write_buffer()
+    vim.cmd('silent LintDisable')
+    vim.cmd('silent LintEnable')
+    finish[2](true)
+    assert.same({ 'markuplint' }, runs)
+  end)
+
+  it('avoids looking for config while the linter is missing', function()
+    local finish = delay_lookups()
+    linter.cmd = repo .. '/not-installed'
+    write_buffer()
+    assert.equals(0, #finish)
     assert.same({}, runs)
   end)
 end)
