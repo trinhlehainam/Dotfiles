@@ -168,14 +168,38 @@ if command -v brew &>/dev/null; then
 	if [[ -r "${HOMEBREW_PREFIX}/etc/profile.d/bash_completion.sh" ]]; then
 		source "${HOMEBREW_PREFIX}/etc/profile.d/bash_completion.sh"
 	else
+		# bash-completion loads files named after a command from this link on the first TAB.
+		__lazy_completions=
+		if [[ $BASH_COMPLETION_VERSINFO && "$HOME/.config/bash/bash-completion/completions" -ef "${HOMEBREW_PREFIX}/etc/bash_completion.d" ]]; then
+			__lazy_completions=1
+			case ":$XDG_DATA_DIRS:" in
+				*":$HOME/.config/bash:"*) ;;
+				*) XDG_DATA_DIRS="$HOME/.config/bash:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
+			esac
+		fi
 		for COMPLETION in "${HOMEBREW_PREFIX}/etc/bash_completion.d/"*; do
-			[[ -r "$COMPLETION" ]] && source "$COMPLETION"
+			__command=${COMPLETION##*/}
+			if [[ $__lazy_completions && ( -x "${HOMEBREW_PREFIX}/bin/$__command" || -x "${HOMEBREW_PREFIX}/sbin/$__command" ) ]]; then
+				# Remove a generic completion that would keep Homebrew's from loading.
+				complete -r "$__command" 2>/dev/null
+			elif [[ -r "$COMPLETION" ]]; then
+				source "$COMPLETION"
+			fi
 		done
+		unset __lazy_completions __command
 	fi
 fi
 # Homebrew end
 
 # Tools
+# Only defer a generator if bash-completion can find its wrapper on the first TAB.
+__dotfiles_can_defer_completion() {
+	local dir="${BASH_COMPLETION_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion}"
+	local wrapper="$dir/completions/$1.bash"
+	# Older loaders split the directory on whitespace. Relative paths also
+	# stop working if the first TAB comes after a directory change.
+	[[ $BASH_COMPLETION_VERSINFO && $dir == /* && $dir != *[[:space:]]* && -f $wrapper && -r $wrapper ]]
+}
 
 # enable color support for grep
 export CLICOLOR=1
@@ -239,7 +263,7 @@ FNM_PATH="$HOME/.local/share/fnm"
 if [ -d "$FNM_PATH" ]; then
 	export PATH="$FNM_PATH:$PATH"
 	eval "$(fnm env --shell bash)"
-	eval "$(fnm completions --shell bash)"
+	__dotfiles_can_defer_completion fnm || eval "$(fnm completions --shell bash)"
 fi
 
 # pnpm
@@ -283,11 +307,12 @@ if [ -d "$HOME/.local/bin" ]; then
 fi
 
 if command -v uv &>/dev/null; then
-	eval "$(uv generate-shell-completion bash)"
+	__dotfiles_can_defer_completion uv || eval "$(UV_NO_CONFIG=1 uv generate-shell-completion bash)"
 fi
 if command -v uvx &>/dev/null; then
-	eval "$(uvx --generate-shell-completion bash)"
+	__dotfiles_can_defer_completion uvx || eval "$(UV_NO_CONFIG=1 uvx --generate-shell-completion bash)"
 fi
+unset -f __dotfiles_can_defer_completion
 # Python
 
 if command -v rbenv &>/dev/null; then
