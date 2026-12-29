@@ -23,6 +23,10 @@ return {
         .. ratio
     end
 
+    -- Starting git on each buffer switch blocks Neovim for tens of milliseconds on Windows.
+    -- Gitsigns includes unsaved edits. Above its 40,000-line limit we compare the saved file.
+    local diff_source = require('features.statusline_diff').setup()
+
     require('lualine').setup({
       options = {
         icons_enabled = true,
@@ -39,6 +43,7 @@ return {
             end,
           },
         },
+        lualine_b = { 'branch', { 'diff', source = diff_source }, 'diagnostics' },
         lualine_x = {
           'encoding',
           {
