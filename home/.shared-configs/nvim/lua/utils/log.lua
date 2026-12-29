@@ -8,17 +8,21 @@ local function notify_fn(level)
   ---@param msg string
   ---@param title? string
   return function(msg, title)
-    title = title or TITLE
+    local function notify()
+      vim.notify(msg, level, { title = title or TITLE })
+    end
     vim.schedule(function()
-      local ok, notify = pcall(require, 'notify')
-      if ok and notify then
-        notify(msg, level, { title = title })
-        return
+      -- Noice loads on VeryLazy and clears what is on screen, so startup messages wait for it.
+      -- VeryLazy never fires without a UI.
+      if vim.g.lazy_did_setup and not vim.g.did_very_lazy and #vim.api.nvim_list_uis() > 0 then
+        vim.api.nvim_create_autocmd('User', {
+          pattern = 'VeryLazy',
+          once = true,
+          callback = vim.schedule_wrap(notify),
+        })
+      else
+        notify()
       end
-
-      -- LuaJIT can cache a loader error. Allow the next notification to retry.
-      package.loaded.notify = nil
-      vim.notify(('[%s] %s'):format(title, msg), level)
     end)
   end
 end
