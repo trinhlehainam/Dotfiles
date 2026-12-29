@@ -46,10 +46,8 @@ function M.setup()
 
   create_reload_command()
   local group = vim.api.nvim_create_augroup('project-settings', { clear = true })
-  -- Buffer settings outlast the cache. BufNew runs before Neovim's own
-  -- BufNewFile detector. BufNewFile also covers buffers created ahead of time.
-  local refresh_events = { 'BufNew', 'BufReadPre', 'BufNewFile', 'BufFilePost', 'BufWritePre' }
-  vim.api.nvim_create_autocmd(refresh_events, {
+  -- Buffer settings outlast the cache. New files and renames skip BufReadPre.
+  vim.api.nvim_create_autocmd({ 'BufReadPre', 'BufNewFile', 'BufFilePost', 'BufWritePre' }, {
     group = group,
     callback = project_json.forget_roots,
   })

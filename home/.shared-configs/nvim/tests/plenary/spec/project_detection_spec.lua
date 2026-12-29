@@ -401,6 +401,8 @@ describe('project root changes during a session', function()
   it('sees a new nested project when creating a file in a cached directory', function()
     local src = h.join(base, 'src')
     add_project(base, 'python', 3)
+    -- Like :badd, create the buffer before loading it or caching a root.
+    local buf = vim.fn.bufadd(h.join(src, 'new.sample'))
     assert.equals(base, find(file))
 
     add_project(src, 'php', 5)
@@ -410,7 +412,7 @@ describe('project root changes during a session', function()
         table.insert(detected, args.match)
       end,
     })
-    local buf = h.edit(h.join(src, 'new.sample'))
+    vim.api.nvim_set_current_buf(buf)
     vim.api.nvim_del_autocmd(listener)
     -- A transient wrong FileType can already have started a language server.
     assert.same({ 'php' }, detected)
