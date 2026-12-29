@@ -26,44 +26,32 @@ vim.o.breakindent = true
 
 vim.o.undofile = true
 
--- 'undofile' hashes the whole buffer on every open and save. Skip it for huge files.
--- Undo still works within the session, and an existing undo file is left alone.
--- At 10 MB hashing adds roughly 0.15 s to each open and save, and it grows with size.
-local undofile_max_bytes = 10 * 1024 * 1024
-
-local function limit_undofile(buf, bytes)
-  -- Turn it off at most once per buffer and never back on, so later user choices stand.
-  -- A smaller file gets persistent undo again when it is closed and reopened.
-  if bytes <= undofile_max_bytes or vim.b[buf].undofile_excluded or not vim.bo[buf].undofile then
-    return
-  end
-  -- Changing the option, even to off, loads an undo file that matches the current text.
-  -- Before a read that text is empty, so undo could later damage the file's content.
-  local undodir = vim.go.undodir
-  vim.go.undodir = ''
-  local ok, err = pcall(function()
-    vim.bo[buf].undofile = false
-  end)
-  vim.go.undodir = undodir
-  if not ok then
-    error(err, 0)
-  end
-  vim.b[buf].undofile_excluded = true
-end
-
-local undofile_group = vim.api.nvim_create_augroup('dotfiles-undofile-limit', { clear = true })
+-- Hashing a large log on every open and save can take seconds. Scope the
+-- exception to logs already over 10 MiB at open. :setlocal undofile opts back in.
 vim.api.nvim_create_autocmd('BufReadPre', {
-  group = undofile_group,
+  group = vim.api.nvim_create_augroup('dotfiles-undofile-limit', { clear = true }),
+  pattern = '*.log',
   callback = function(args)
-    limit_undofile(args.buf, math.max(vim.fn.getfsize(args.match), 0))
-  end,
-})
--- The text may have grown since it was read.
-vim.api.nvim_create_autocmd('BufWritePre', {
-  group = undofile_group,
-  callback = function(args)
-    local lines = vim.api.nvim_buf_line_count(args.buf)
-    limit_undofile(args.buf, vim.api.nvim_buf_get_offset(args.buf, lines))
+    local buf = args.buf
+    if not vim.bo[buf].undofile or vim.b[buf].undofile_excluded then
+      return
+    end
+    if vim.fn.getfsize(args.match) <= 10 * 1024 * 1024 then
+      return
+    end
+
+    -- Even disabling 'undofile' can load history matching the empty buffer
+    -- before the read. Keep it from picking up undo entries for unrelated text.
+    local undodir = vim.go.undodir
+    vim.go.undodir = ''
+    local ok, err = pcall(function()
+      vim.bo[buf].undofile = false
+    end)
+    vim.go.undodir = undodir
+    if not ok then
+      error(err, 0)
+    end
+    vim.b[buf].undofile_excluded = true
   end,
 })
 
