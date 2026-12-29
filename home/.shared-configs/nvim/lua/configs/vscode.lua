@@ -55,13 +55,13 @@ vim.keymap.set('n', 'grr', "<Cmd>call VSCodeNotify('editor.action.goToReferences
 vim.keymap.set(
   'n',
   '[d',
-  "<Cmd>call VSCodeNotify('editor.action.marker.nextInFiles')<CR>",
+  "<Cmd>call VSCodeNotify('editor.action.marker.prevInFiles')<CR>",
   opts.nore
 )
 vim.keymap.set(
   'n',
   ']d',
-  "<Cmd>call VSCodeNotify('editor.action.marker.prevInFiles')<CR>",
+  "<Cmd>call VSCodeNotify('editor.action.marker.nextInFiles')<CR>",
   opts.nore
 )
 

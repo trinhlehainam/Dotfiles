@@ -1,4 +1,8 @@
 -- https://adalessa.github.io/laravel-nvim-docs/docs/getting-started/
+-- Keep built-in keys outside PHP and Blade. The other pickers also work from
+-- composer.json and frontend files. Quicker owns <leader>lo in every filetype.
+local filetypes = { 'php', 'blade' }
+
 return {
   'adalessa/laravel.nvim',
   dependencies = {
@@ -6,7 +10,7 @@ return {
     'nvim-lua/plenary.nvim',
     'nvim-neotest/nvim-nio',
   },
-  ft = { 'php', 'blade' },
+  ft = filetypes,
   event = {
     'BufEnter composer.json',
   },
@@ -24,6 +28,7 @@ return {
       function()
         Laravel.commands.run('view:finder')
       end,
+      ft = filetypes,
       desc = 'Laravel: Open View Finder',
     },
     {
@@ -69,10 +74,11 @@ return {
       desc = 'Laravel: Open Commands Picker',
     },
     {
-      '<leader>lo',
+      '<leader>lO',
       function()
         Laravel.pickers.resources()
       end,
+      ft = filetypes,
       desc = 'Laravel: Open Resources Picker',
     },
     {
@@ -102,6 +108,7 @@ return {
         end
         return res
       end,
+      ft = filetypes,
       expr = true,
       noremap = true,
     },

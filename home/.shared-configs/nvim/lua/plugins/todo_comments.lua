@@ -6,6 +6,7 @@ return {
     'nvim-lua/plenary.nvim',
     'folke/snacks.nvim',
   },
+  event = 'VeryLazy', -- Highlights need the plugin loaded, not only its picker keys.
   opts = {},
   keys = {
     {

@@ -27,6 +27,28 @@ return {
   ---@type AutoSession.Config
   opts = {
     suppressed_dirs = { '~/', '~/Projects', '~/Downloads', '/' },
+    -- scope.nvim unlists other tabs' buffers, so save its per-tab lists with the session.
+    save_extra_data = function()
+      require('scope.core').revalidate()
+      return require('scope.session').serialize_state()
+    end,
+    restore_extra_data = function(_, data)
+      -- An error here makes auto-session stop saving, so report it instead.
+      local ok, err = pcall(function()
+        -- scope.nvim passes names to :badd, which fails on # and %. It skips buffers that exist.
+        for _, names in pairs(vim.json.decode(data).cache) do
+          for _, name in ipairs(names) do
+            if name ~= '' then
+              vim.fn.bufadd(name)
+            end
+          end
+        end
+        require('scope.session').deserialize_state(data)
+      end)
+      if not ok then
+        require('utils.log').warn('Buffers of other tabs were not restored: ' .. err)
+      end
+    end,
     session_lens = {
       picker = 'snacks',
       mappings = {

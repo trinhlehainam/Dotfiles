@@ -69,6 +69,25 @@ function M.setup(adapters)
   register('codelldb', 'codelldb', function()
     return vim.g.rustaceanvim.dap.adapter
   end)
+
+  -- VS Code writes these type names into launch.json.
+  dap.adapters.debugpy = dap.adapters.python
+  dap.adapters.lldb = dap.adapters.codelldb
+  dap.adapters.go = dap.adapters.delve
+  -- Delve needs a concrete mode even when neotest-golang replaces its adapter.
+  -- Listeners run in arbitrary order. Resolve mode on the copy returned by
+  -- nvim-dap's expansion pass so arguments and prompts are evaluated only once.
+  local expand = dap.listeners.on_config['dap.expand_variable']
+  dap.listeners.on_config['dap.expand_variable'] = function(config)
+    config = expand(config)
+    if config.type ~= 'go' or config.mode ~= 'auto' then
+      return config
+    end
+    local program = type(config.program) == 'string' and config.program or ''
+    local file = vim.endswith(program, '.go') and program or vim.api.nvim_buf_get_name(0)
+    config.mode = vim.endswith(file, '_test.go') and 'test' or 'debug'
+    return config
+  end
 end
 
 return M

@@ -1,5 +1,4 @@
 if vim.fn.executable('ansible') == 0 then
-  require('utils.log').info('Ansible support requires an ansible installation')
   return {}
 end
 
