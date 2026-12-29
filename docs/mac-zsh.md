@@ -25,6 +25,6 @@ exec /bin/zsh -l
 
 Zsh starts a separate history in `~/.zsh_history`. Atuin users can set `history_filter` separately. Homebrew uses the native Apple Silicon or Intel prefix for the running shell.
 
-When installed, eza, bat, and ripgrep supply the `ls`, `cat`, and `grep` aliases. The `rm -Iv` alias requires macOS 12.3 or later.
+When installed, eza, bat, and ripgrep supply the `ls`, `cat`, and `grep` aliases. `llg` and `ltg` are `ll` and `lt` with a Git status column, which is slow in large repositories. The `rm -Iv` alias requires macOS 12.3 or later.
 
 From the checkout, check a startup file with `zsh -n home/dot_zshrc` and run the shell tests with `bun test scripts/mac-zsh.test.ts`. [Startup configuration](../home/dot_zshrc) and [aliases](../home/dot_zsh_aliases)

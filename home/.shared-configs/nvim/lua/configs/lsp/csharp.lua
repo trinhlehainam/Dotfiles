@@ -2,7 +2,7 @@
 return {
   filetypes = { 'cs', 'razor' },
   server_tools = { roslyn = { 'roslyn' } },
-  parsers = { 'c_sharp', 'sql', 'json', 'xml' },
+  parsers = { 'c_sharp', 'razor', 'sql', 'json', 'xml' },
   -- easy-dotnet owns debugger provisioning and setup.
   tools = { 'roslyn', 'csharpier' },
   servers = {

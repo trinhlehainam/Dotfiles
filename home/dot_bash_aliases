@@ -14,10 +14,14 @@ fi
 # ══════════════════════════════════════════════════════════════════════════════
 if command -v eza &>/dev/null; then
 	alias ls='eza --icons --group-directories-first'
-	alias ll='eza -alF --icons --group-directories-first --git'
+	# --git reads the status of the whole repository, so only llg and ltg use it.
+	alias ll='eza -alF --icons --group-directories-first'
+	alias llg='eza -alF --icons --group-directories-first --git'
 	alias la='eza -aF --icons --group-directories-first'
-	alias l='eza -F --icons'
-	alias lt='eza -alF --tree --level=2 --git --icons'
+	# A bare --icons directly before a path would take the path as its value.
+	alias l='eza -F --icons=auto'
+	alias lt='eza -alF --tree --level=2 --icons=auto'
+	alias ltg='eza -alF --tree --level=2 --git --icons=auto'
 	alias llt='eza -l --sort=time --icons --group-directories-first'   # Sort by time
 	alias lls='eza -l --sort=size --icons --group-directories-first'   # Sort by size
 else
