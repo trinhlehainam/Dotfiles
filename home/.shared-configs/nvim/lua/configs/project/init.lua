@@ -46,6 +46,11 @@ function M.setup()
 
   create_reload_command()
   local group = vim.api.nvim_create_augroup('project-settings', { clear = true })
+  -- Buffer settings outlast the cache. New files and renames skip BufReadPre.
+  vim.api.nvim_create_autocmd({ 'BufReadPre', 'BufNewFile', 'BufFilePost', 'BufWritePre' }, {
+    group = group,
+    callback = project_json.forget_roots,
+  })
   detector.setup(group)
   options.setup(group)
   setup_done = true

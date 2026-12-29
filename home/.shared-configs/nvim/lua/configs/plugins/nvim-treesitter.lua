@@ -22,6 +22,8 @@ local companions = {
   typescript = { 'jsdoc', 'regex' },
   tsx = { 'jsdoc', 'regex' },
   php = { 'html', 'javascript', 'css', 'phpdoc', 'jsdoc', 'regex' },
+  blade = { 'html', 'php_only', 'javascript', 'css', 'bash' },
+  razor = { 'html', 'javascript', 'css' },
   vue = { 'javascript', 'typescript', 'tsx', 'css', 'scss', 'jsdoc', 'regex' },
   markdown = { 'markdown_inline', 'yaml', 'toml', 'html' },
 }
