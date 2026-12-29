@@ -1,174 +1,66 @@
--- On Windows, Mason links and npm launchers are .cmd files. Each run then starts cmd.exe before the
--- real program. These helpers find that program, so that conform can start it directly.
+-- Mason and npm add a cmd.exe start to every native formatter. Only bypass the
+-- exact launchers we know. Other installations must keep their own options.
 local M = {}
+local header = [[@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+]]
+local mason = header
+  .. '\n'
+  .. [[endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%dp0%\..\packages\]]
+local stylua = mason .. [[stylua\stylua.exe" %*]]
+local rustywind = mason .. [[rustywind\node_modules\.bin\rustywind.cmd" %*]]
+local npm = header .. [["%dp0%\..\rustywind\bin\rustywind"   %*]]
 
--- The exact text around the target in these files. A launcher that differs is run as it is.
--- https://github.com/mason-org/mason.nvim/blob/main/lua/mason-core/installer/linker.lua
--- https://github.com/npm/cmd-shim/blob/main/lib/index.js
-local HEAD = table.concat({
-  '@ECHO off',
-  'GOTO start',
-  ':find_dp0',
-  'SET dp0=%~dp0',
-  'EXIT /b',
-  ':start',
-  'SETLOCAL',
-  'CALL :find_dp0',
-  '',
-}, '\n')
-local RUN = 'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & '
-local MASON_LINK = HEAD .. '\n' .. RUN .. '"%dp0%\\'
-local NODE_LAUNCHER = table.concat({
-  HEAD,
-  'IF EXIST "%dp0%\\node.exe" (',
-  '  SET "_prog=%dp0%\\node.exe"',
-  ') ELSE (',
-  '  SET "_prog=node"',
-  '  SET PATHEXT=%PATHEXT:;.JS;=;%',
-  ')',
-  '',
-  RUN .. '"%_prog%"  "%dp0%\\',
-}, '\n')
-
--- For a native program. cmd.exe adds the .exe itself.
-local NATIVE_LAUNCHER = HEAD .. '"%dp0%\\'
-
----@param path string
----@return boolean
-local function is_file(path)
-  local stat = vim.uv.fs_stat(path)
-  return stat ~= nil and stat.type == 'file'
-end
-
----@param launcher string Path of a .cmd file.
----@return string? path Existing file that the launcher runs.
----@return boolean? is_script The file is a Node.js script.
-local function read_launcher(launcher)
-  local file = io.open(launcher, 'rb')
+local function matches(path, expected)
+  local file = io.open(path, 'rb')
   if not file then
-    return nil
+    return false
   end
-  local text = vim.trim((file:read('*a') or ''):gsub('\r\n', '\n'))
+  local text = file:read(4096)
   file:close()
-
-  for _, prefix in ipairs({ MASON_LINK, NODE_LAUNCHER, NATIVE_LAUNCHER }) do
-    local target = vim.startswith(text, prefix)
-      and text:sub(#prefix + 1):match('^([^"%%\n]+)" +%%%*$')
-    if target then
-      local path = vim.fs.normalize(vim.fs.dirname(launcher) .. '/' .. target:gsub('\\', '/'))
-      if prefix == NATIVE_LAUNCHER and not path:lower():match('%.exe$') then
-        path = path .. '.exe'
-      end
-      return is_file(path) and path or nil, prefix == NODE_LAUNCHER
-    end
-  end
+  return text and text:gsub('\r\n', '\n'):gsub('\n$', '') == expected
 end
 
----Find the file behind a .cmd file written by Mason or npm.
----@param command string
----@return string? target Nil when the command must be run as it is.
----@return string? node Node.js program for a target that is a script.
-local function resolve(command)
-  local path = vim.fs.normalize(vim.fn.exepath(command))
-  -- Mason links a Node.js tool to its npm launcher.
-  for _ = 1, 2 do
-    if not path:lower():match('%.cmd$') then
-      return nil
-    end
-    local target, is_script = read_launcher(path)
-    if not target then
-      return nil
-    elseif is_script then
-      local node = vim.fs.dirname(path) .. '/node.exe'
-      node = is_file(node) and node or vim.fn.exepath('node')
-      if node:lower():match('%.exe$') then
-        return target, node
-      end
-      return nil
-    elseif target:lower():match('%.exe$') then
-      return target
-    end
-    path = target
+---@param root string Mason install directory
+function M.formatters(root)
+  root = vim.fs.normalize(root)
+  local function uses_mason(name, expected)
+    local launcher = root .. '/bin/' .. name .. '.cmd'
+    return vim.fs.normalize(vim.fn.exepath(name)):lower() == launcher:lower()
+      and matches(launcher, expected)
   end
-end
 
-local function evaluate(value, config, ctx)
-  if type(value) == 'function' then
-    return value(config, ctx)
-  end
-  return value
-end
-
-local formatting = false
-local format_with_state ---@type function?
-
----Note while conform formats a buffer. Its ConformFormatPre event would tell the same, but any
----handler for it makes Neovim apply the buffer's modeline again.
-local function track_formatting()
-  local conform = require('conform')
-  if conform.format == format_with_state then
-    return
-  end
-  local format = conform.format
-  local function finish(ok, ...)
-    formatting = false
-    if not ok then
-      error(..., 0)
-    end
-    return ...
-  end
-  format_with_state = function(...)
-    formatting = true
-    return finish(pcall(format, ...))
-  end
-  conform.format = format_with_state
-end
-
----Add overrides that start the program behind a formatter's .cmd file.
----@param names string[] Formatters that conform defines.
-function M.setup_formatters(names)
-  local conform = require('conform')
-  track_formatting()
-
-  for _, name in ipairs(names) do
-    local ok, base = pcall(require, 'conform.formatters.' .. name)
-    if ok and base.command then
-      local override = {}
-      local args_with_script ---@type string[]?
-
-      function override.command(config, ctx)
-        args_with_script = nil
-        local command = evaluate(base.command, config, ctx)
-        local target, node = resolve(command)
-        if not node then
-          return target or command
+  local modules = root .. '/packages/rustywind/node_modules/'
+  return {
+    stylua = {
+      command = function()
+        local exe = root .. '/packages/stylua/stylua.exe'
+        if uses_mason('stylua', stylua) and vim.fn.executable(exe) == 1 then
+          return exe
         end
-
-        -- Node.js is only the right command together with the script. Keep the launcher when someone
-        -- just asks for the command, or when a project replaces or extends the arguments.
-        local key = ctx.range and config.range_args and 'range_args' or 'args'
-        if not formatting or config[key] ~= override[key] then
-          return command
+        return 'stylua'
+      end,
+    },
+    rustywind = {
+      command = function()
+        local exe = modules .. 'rustywind/bin/rustywind.exe'
+        if
+          uses_mason('rustywind', rustywind)
+          and matches(modules .. '.bin/rustywind.cmd', npm)
+          and vim.fn.executable(exe) == 1
+        then
+          return exe
         end
-        local args = evaluate(base[key], config, ctx)
-        if type(args) ~= 'table' then
-          return command
-        end
-        args_with_script = vim.list_extend({ target }, args)
-        return node
-      end
-
-      for _, key in ipairs({ 'args', 'range_args' }) do
-        if base[key] then
-          override[key] = function(config, ctx)
-            return args_with_script or evaluate(base[key], config, ctx)
-          end
-        end
-      end
-
-      conform.formatters[name] = override
-    end
-  end
+        return 'rustywind'
+      end,
+    },
+  }
 end
 
 return M
