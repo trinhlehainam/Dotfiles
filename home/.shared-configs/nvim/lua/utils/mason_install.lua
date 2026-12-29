@@ -5,6 +5,13 @@ local failed = {} ---@type table<string, boolean>
 local queued = {} ---@type table<string, boolean>
 local refreshing = false
 
+if vim.fn.has('win32') == 1 then
+  -- Load the compatibility fix once, on the first actual install (including :MasonInstall).
+  registry:on('package:install:handle', function()
+    require('utils.mason_windows')
+  end)
+end
+
 ---@param name string
 ---@return boolean
 function M.is_ready(name)

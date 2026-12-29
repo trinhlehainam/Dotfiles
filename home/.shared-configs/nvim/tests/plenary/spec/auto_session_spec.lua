@@ -225,4 +225,43 @@ vim.cmd('qa!')
     assert.is_not.equals('', swap)
     assert.equals(1, vim.fn.filereadable(swap))
   end)
+
+  it('restores hidden buffers of other tabs when a folder name contains #', function()
+    local scope_dir = vim.env.SCOPE_DIR or (vim.fn.stdpath('data') .. '/lazy/scope.nvim')
+    assert(vim.fn.isdirectory(scope_dir) == 1, 'scope.nvim missing; set SCOPE_DIR')
+    vim.opt.runtimepath:prepend(scope_dir)
+    require('scope').setup({})
+    local opts = require('plugins.auto-session').opts
+    local dir = root .. '/C#/'
+    vim.fn.mkdir(dir)
+    local function edit(command, name)
+      vim.cmd[command](vim.fn.fnameescape(dir .. name))
+    end
+    local function listed()
+      local names = {}
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.bo[buf].buflisted and vim.startswith(vim.api.nvim_buf_get_name(buf), dir) then
+          names[#names + 1] = vim.fs.basename(vim.api.nvim_buf_get_name(buf))
+        end
+      end
+      table.sort(names)
+      return names
+    end
+
+    edit('edit', 'hidden.cs')
+    edit('edit', 'first.cs')
+    edit('tabedit', 'second.cs')
+    local data = opts.save_extra_data()
+    vim.cmd('silent! tabonly | silent! %bwipeout!')
+
+    -- A session file only brings back the buffers that were on screen.
+    edit('edit', 'first.cs')
+    edit('tabedit', 'second.cs')
+    opts.restore_extra_data(nil, data)
+
+    assert.same({ 'second.cs' }, listed())
+    vim.cmd.tabfirst()
+    assert.same({ 'first.cs', 'hidden.cs' }, listed())
+    vim.cmd('silent! tabonly')
+  end)
 end)

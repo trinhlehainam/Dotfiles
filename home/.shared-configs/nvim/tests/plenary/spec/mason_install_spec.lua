@@ -202,3 +202,118 @@ describe('on-demand Mason installation', function()
     assert.same({ 'pyright', 'ruff' }, state.installs)
   end)
 end)
+
+describe('Mason package promotion on Windows', function()
+  local Context, fs, async, platform, original
+  local root, staging, destination, context
+
+  before_each(function()
+    local plugin = vim.env.MASON_DIR or (vim.fn.stdpath('data') .. '/lazy/mason.nvim')
+    original = { rtp = vim.o.runtimepath }
+    vim.opt.runtimepath:append(vim.fs.abspath(plugin))
+    Context = require('mason-core.installer.context')
+    fs = require('mason-core.fs')
+    async = require('mason-core.async')
+    platform = require('mason-core.platform')
+    original.promote, original.unix = Context.promote_cwd, rawget(platform.is, 'unix')
+    original.sync, original.retry, original.sleep = fs.sync.rename, fs.async.rename, async.sleep
+
+    root = vim.fn.tempname()
+    local location = require('mason-core.installer.InstallLocation'):new(root)
+    staging, destination = location:staging('tool'), location:package('tool')
+    vim.fn.mkdir(staging, 'p')
+    vim.fn.mkdir(location:package(), 'p')
+    vim.fn.writefile({ 'binary' }, staging .. '/tool.exe')
+    local pkg = {
+      is_installed = function()
+        return false
+      end,
+      get_install_path = function()
+        return destination
+      end,
+    }
+    context = Context:new({ package = pkg, location = location }, {}, {})
+    context.cwd:set(staging)
+    -- Run the pinned Mason code on all platforms. Windows skips mkdir before
+    -- the move. Its failed synchronous rename returns without raising.
+    platform.is.unix = false
+    fs.sync.rename = function() end
+    require('utils.mason_windows')
+  end)
+
+  after_each(function()
+    Context.promote_cwd, platform.is.unix = original.promote, original.unix
+    fs.sync.rename, fs.async.rename, async.sleep = original.sync, original.retry, original.sleep
+    package.loaded['utils.mason_windows'] = nil
+    vim.o.runtimepath = original.rtp
+    vim.fn.delete(root, 'rf')
+  end)
+
+  local function promote()
+    async.run_blocking(function()
+      context:promote_cwd()
+    end)
+  end
+
+  it('leaves a successful first move alone', function()
+    fs.sync.rename = original.sync
+    async.sleep = function()
+      error('Unexpected retry')
+    end
+    promote()
+    assert.equals(destination, context.cwd:get())
+    assert.same({ 'binary' }, vim.fn.readfile(destination .. '/tool.exe'))
+  end)
+
+  it('retries a locked directory before linking the real staged file', function()
+    local attempts = 0
+    fs.async.rename = function(from, to)
+      attempts = attempts + 1
+      if attempts == 1 then
+        error('EPERM: file in use', 0)
+      end
+      original.retry(from, to)
+    end
+    promote()
+    assert.equals(2, attempts)
+    assert.equals(destination, context.cwd:get())
+    assert.same({ 'binary' }, vim.fn.readfile(destination .. '/tool.exe'))
+  end)
+
+  it('bounds retries and leaves cleanup pointing at staging', function()
+    local attempts = 0
+    async.sleep = function() end
+    fs.async.rename = function()
+      attempts = attempts + 1
+      error('EBUSY: still locked', 0)
+    end
+    local ok, err = pcall(promote)
+    assert.is_false(ok)
+    assert.matches('EBUSY', err)
+    assert.is_true(attempts > 1 and attempts <= 5)
+    assert.equals(staging, context.cwd:get())
+  end)
+
+  it('stops on a permanent filesystem error', function()
+    local attempts = 0
+    fs.async.rename = function()
+      attempts = attempts + 1
+      error('ENOSPC: disk full', 0)
+    end
+    local ok, err = pcall(promote)
+    assert.is_false(ok)
+    assert.matches('ENOSPC', err)
+    assert.equals(1, attempts)
+    assert.equals(staging, context.cwd:get())
+  end)
+
+  it('protects a destination that appears while waiting', function()
+    async.sleep = function()
+      vim.fn.mkdir(destination)
+      vim.fn.writefile({ 'other' }, destination .. '/tool.exe')
+    end
+    assert.has_error(promote)
+    assert.equals(staging, context.cwd:get())
+    assert.same({ 'other' }, vim.fn.readfile(destination .. '/tool.exe'))
+  end)
+end)

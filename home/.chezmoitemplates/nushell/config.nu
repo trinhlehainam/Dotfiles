@@ -909,7 +909,10 @@ def --wrapped opencode [...args] {
 }
 alias la = eza -a
 alias ll = eza -l -a
-alias lt = eza -l -a --tree --level=2 --git
+alias lt = eza -l -a --tree --level=2
+# --git reads the status of the whole repository, so only llg and ltg use it.
+alias llg = eza -l -a --git
+alias ltg = eza -l -a --tree --level=2 --git
 
 source ~/.zoxide.nu
 use ~/.cache/starship/init.nu

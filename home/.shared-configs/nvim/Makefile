@@ -1,4 +1,4 @@
-.PHONY: test test-nvim test-wezterm test-tmux test-ci test-tool-install test-plugin-load
+.PHONY: test test-nvim test-wezterm test-tmux test-ci test-ci-summary test-tool-install test-plugin-load
 
 # A terminal inside Neovim inherits the parent RPC address in $NVIM.
 NVIM = nvim
@@ -9,8 +9,10 @@ override SPEC := $(value SPEC)
 export SPEC
 # Native Windows Make can launch the executable without a POSIX shell.
 ifneq ($(filter %mingw32,$(MAKE_HOST)),)
+PYTHON ?= python
 plenary_nvim = "$(value NVIM)"
 else
+PYTHON ?= python3
 export PLENARY_NVIM := $(value NVIM)
 plenary_nvim = "$$PLENARY_NVIM"
 endif
@@ -35,9 +37,16 @@ test-tmux:
 test-ci:
 	sh tests/run-ci.sh
 
+test-ci-summary:
+	@sh tests/run-ci-summary.sh
+
 # Opt-in: real downloads and compilation, with disposable XDG directories.
 test-tool-install:
-	python3 tests/run-tool-install.py
+	"$(value PYTHON)" tests/run-tool-install.py
+
+.PHONY: test-template-parsers
+test-template-parsers:
+	"$(value PYTHON)" tests/run-tool-install.py template_parsers
 
 test-plugin-load:
 	@set -eu; \
