@@ -25,6 +25,8 @@ Shell scripts are not formatted on save, because automatic quoting can change wh
 | Install or update all configured tools | `:MasonToolsInstall` or `:MasonToolsUpdate` |
 | Update installed parsers | `:TSUpdate` |
 
+For JSX, TSX and Vue, saving runs Markuplint when a parent folder contains a Markuplint config or a `package.json` with a `markuplint` key or dependency. For manifests larger than 1 MiB, the editor lets Markuplint decide. Listing the linter or changing its arguments in `.nvim/tooling.json` also enables it. Use `:Lint` to run the configured linters manually.
+
 By default, nvim-lint skips `php`, `sh` and `bash` buffers on save. When linting on save is enabled for the session, set `lint_on_save` under `defaults` or a filetype in `.nvim/tooling.json` to override the language default. [Project settings](project-settings.md)
 
 Tailwind's `suggestCanonicalClasses` hints are off because checking them delays the first completions in Tailwind v4 projects. To see which classes have a shorter form, set `"tailwindCSS.lint.suggestCanonicalClasses": "warning"` in `.vscode/settings.json` next to the `tailwind.config.*` or `package.json` that enables Tailwind, then run `:lsp restart`. In a monorepo that is the package's folder, not the repository root.

@@ -8,8 +8,28 @@ local lint_on_save_by_ft = registry.lint_on_save
 
 lint.linters_by_ft = linters_by_ft
 
+-- Markuplint's documented config names. package.json is checked separately.
+local markuplint_configs = {
+  '.markuplintrc',
+  '.markuplintrc.json',
+  '.markuplintrc.jsonc',
+  '.markuplintrc.yaml',
+  '.markuplintrc.yml',
+  '.markuplintrc.js',
+  '.markuplintrc.cjs',
+  '.markuplintrc.mjs',
+  '.markuplintrc.ts',
+  'markuplint.config.js',
+  'markuplint.config.cjs',
+  'markuplint.config.mjs',
+  'markuplint.config.ts',
+  'markuplint.config.jsonc',
+}
+
 local enabled = true
 local group = vim.api.nvim_create_augroup('nvim-lint', { clear = true })
+-- Only the latest save in a buffer may start Markuplint or clear its diagnostics.
+local pending = {}
 
 ---Use an exact filetype match, otherwise merge components (e.g. yaml.ansible).
 ---@param filetype string
@@ -53,12 +73,12 @@ end
 
 ---Project linters extend language defaults without duplicates.
 ---@param bufnr integer
----@return string[]
+---@return string[] linters
+---@return string[] project_linters
 local function linters_for_buf(bufnr)
-  return common.merge_unique_strings(
-    resolve_base_linters(vim.bo[bufnr].filetype),
-    project.get_project_linters(bufnr)
-  )
+  local project_linters = project.get_project_linters(bufnr)
+  return common.merge_unique_strings(resolve_base_linters(vim.bo[bufnr].filetype), project_linters),
+    project_linters
 end
 
 ---Project policy overrides language policy; default to enabled.
@@ -80,7 +100,51 @@ end
 
 ---Run in the written buffer because lint.try_lint uses the current buffer.
 ---@param bufnr integer
+---@param names string[]
+---@param accept? fun(linter: lint.Linter): boolean
+local function run_linters(bufnr, names, accept)
+  vim.api.nvim_buf_call(bufnr, function()
+    -- Skip missing executables during first-use installation; preserve other errors.
+    lint.try_lint(names, {
+      filter = function(linter)
+        local cmd = type(linter.cmd) == 'function' and linter.cmd() or linter.cmd
+        return vim.fn.executable(cmd) == 1 and (not accept or accept(linter))
+      end,
+    })
+  end)
+end
+
+---Without a config Markuplint starts, then ignores every file except HTML.
+---@param bufnr integer
+local function lint_configured_markuplint(bufnr)
+  local path = vim.api.nvim_buf_get_name(bufnr)
+  local request = {}
+  pending[bufnr] = request
+  require('utils.tool_root').is_configured(
+    path,
+    markuplint_configs,
+    'markuplint',
+    function(configured)
+      if pending[bufnr] ~= request then
+        return
+      end
+      pending[bufnr] = nil
+      if not vim.api.nvim_buf_is_loaded(bufnr) or vim.api.nvim_buf_get_name(bufnr) ~= path then
+        return
+      end
+      if configured then
+        run_linters(bufnr, { 'markuplint' })
+      else
+        -- An earlier run may have left diagnostics from a config that is now gone.
+        vim.diagnostic.reset(lint.get_namespace('markuplint'), bufnr)
+      end
+    end
+  )
+end
+
+---@param bufnr integer
 local function auto_lint(bufnr)
+  pending[bufnr] = nil
   if not enabled then
     return
   end
@@ -93,19 +157,23 @@ local function auto_lint(bufnr)
     return
   end
 
-  local ft_linters = linters_for_buf(bufnr)
+  local ft_linters, project_linters = linters_for_buf(bufnr)
   if #ft_linters == 0 then
     return
   end
 
-  vim.api.nvim_buf_call(bufnr, function()
-    -- Skip missing executables during first-use installation; preserve other errors.
-    lint.try_lint(ft_linters, {
-      filter = function(linter)
-        local cmd = type(linter.cmd) == 'function' and linter.cmd() or linter.cmd
-        return vim.fn.executable(cmd) == 1
-      end,
-    })
+  local listed = vim.list_contains(project_linters, 'markuplint')
+  local html = vim.api.nvim_buf_get_name(bufnr):lower():match('%.html?$')
+  run_linters(bufnr, ft_linters, function(linter)
+    if linter.name ~= 'markuplint' or listed or html then
+      return true
+    end
+    -- Project tooling can replace the arguments, for example to pass --config.
+    if not vim.deep_equal(linter.args, require('lint.linters.markuplint').args) then
+      return true
+    end
+    lint_configured_markuplint(bufnr)
+    return false
   end)
 end
 
@@ -113,6 +181,13 @@ vim.api.nvim_create_autocmd('BufWritePost', {
   group = group,
   callback = function(args)
     auto_lint(args.buf)
+  end,
+})
+
+vim.api.nvim_create_autocmd('BufUnload', {
+  group = group,
+  callback = function(args)
+    pending[args.buf] = nil
   end,
 })
 
@@ -129,6 +204,7 @@ end
 
 create_user_command('Lint', function()
   local bufnr = vim.api.nvim_get_current_buf()
+  pending[bufnr] = nil
   local ft_linters = linters_for_buf(bufnr)
   if #ft_linters == 0 then
     return
@@ -140,6 +216,9 @@ end, { desc = 'Run linters for current buffer' })
 ---@param value boolean
 local function set_enabled(value)
   enabled = value
+  if not enabled then
+    pending = {}
+  end
   log.info('Auto linting ' .. (enabled and 'enabled' or 'disabled'), 'nvim-lint')
 end
 
