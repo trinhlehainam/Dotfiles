@@ -175,58 +175,6 @@ local function find_default_wsl_domain(wsl_domains)
   return nil
 end
 
----Build the same list as `wezterm.default_wsl_domains()` from `wsl.exe -l -v`.
----Ref: https://github.com/wezterm/wezterm/blob/main/config/src/wsl.rs
----@param stdout string
----@return WslDomain[] domains empty when the output is not a distro list
-local function parse_domains(stdout)
-  local domains = {}
-  local ok, listing = pcall(wezterm.utf16_to_utf8, stdout)
-  if ok and listing:find('^%s*NAME%s') then
-    for name in listing:gmatch('\n[* ] (%S+)') do
-      table.insert(domains, { name = 'WSL:' .. name, distribution = name, default_cwd = '~' })
-    end
-  end
-  return domains
-end
-
-local REFRESH_EXPIRY_SECONDS = 300
-
----Check for added or removed distros without blocking the GUI, and reload the
----config when the list changed. Failures keep the last good list.
-local function refresh_domains()
-  local state = wezterm.GLOBAL
-  local started = os.time()
-  -- Reloads share one `wsl.exe` until it exits or has hung for long enough.
-  if state.wsl_refresh and started - state.wsl_refresh < REFRESH_EXPIRY_SECONDS then
-    return
-  end
-
-  state.wsl_refresh = started
-  local ok, success, stdout = pcall(wezterm.run_child_process, { 'wsl.exe', '-l', '-v' })
-  if state.wsl_refresh ~= started then
-    return -- expired; a newer check has taken over
-  end
-  state.wsl_refresh = nil
-
-  local domains = ok and success and parse_domains(stdout) or {}
-  if #domains == 0 then
-    return
-  end
-
-  local current = cached_domains or {}
-  local changed = #domains ~= #current
-  for i, domain in ipairs(domains) do
-    changed = changed or domain.name ~= current[i].name
-  end
-  if changed then
-    state.wsl_domains = wezterm.json_encode(domains)
-    wezterm.reload_configuration()
-  end
-end
-
----`wezterm.default_wsl_domains()` waits for `wsl.exe`, so its result is kept in
----`wezterm.GLOBAL` across reloads. Restarting WezTerm clears it.
 ---@return WslDomain[]
 function M.domains()
   if not platform.is_win then
@@ -237,18 +185,7 @@ function M.domains()
     return cached_domains
   end
 
-  local saved = wezterm.GLOBAL.wsl_domains
-  if saved then
-    cached_domains = wezterm.json_parse(saved)
-  else
-    cached_domains = wezterm.default_wsl_domains()
-    -- An empty list may be a failed `wsl.exe`; ask again on the next load.
-    if #cached_domains > 0 then
-      wezterm.GLOBAL.wsl_domains = wezterm.json_encode(cached_domains)
-    end
-  end
-
-  wezterm.time.call_after(1, refresh_domains)
+  cached_domains = wezterm.default_wsl_domains()
   return cached_domains
 end
 

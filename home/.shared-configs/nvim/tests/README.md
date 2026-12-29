@@ -16,7 +16,7 @@ With existing plugin checkouts, run these targets from the Neovim directory.
 
 - `make test-nvim` runs the Neovim specs, including smart-splits, in a full checkout or a standalone copy of the Neovim subtree.
 - `make test` runs the Neovim specs and WezTerm routing in a full checkout.
-- `make test-wezterm` loads the pane and navigation modules under `home/dot_config/wezterm/utils` with a stubbed WezTerm API.
+- `make test-wezterm` loads the pane, navigation and executable lookup modules under `home/dot_config/wezterm/utils` with a stubbed WezTerm API.
 - `make test-tmux` uses Bash, tmux, `home/dot_bashrc` and `home/dot_tmux.conf` to test reattachment and marker cleanup.
 
 Set a plugin's path when it lives outside the usual lazy.nvim directory, for example `PLENARY_DIR`, `MASON_DIR`, `CRATES_DIR` or `DIFFVIEW_DIR`. Use `SPEC` with `make test` or `make test-nvim` to run one file. Pass `NVIM` on the Make command line to select a Neovim executable for the Plenary checks.
