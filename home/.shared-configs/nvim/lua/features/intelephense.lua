@@ -10,7 +10,7 @@ local STOP_TIMEOUT = 5000
 local POLL_INTERVAL = 50
 local UNUSED_REFS_DELAY_MS = 100
 local UNUSED_REFS_PAUSE_MS = 3000
--- Intelephense reports progress every 300 ms, so a longer silence means a lost end.
+-- A quiet index may still be running. Use provisional counts until it reports completion.
 local INDEXING_SILENCE_MS = 30000
 
 local INDEX_COMMAND = 'IntelephenseIndexWorkspace'
@@ -20,7 +20,7 @@ local INDEX_COMMAND = 'IntelephenseIndexWorkspace'
 ---@field refresh_seq integer
 ---@field stale boolean The hints do not cover the current text yet.
 ---@field awaiting_index? integer Client whose next indexing end can correct provisional counts.
----@field replaced table<integer, table<lsp.CodeLens, true>> Old lenses by renderer client, cleared on edit.
+---@field replaced table<integer, table<lsp.CodeLens, true>> Old lenses excluded from reuse per client.
 ---@field running? { client: vim.lsp.Client, ids: table<integer, true> } Requests of a refresh.
 
 local commands_registered = false
