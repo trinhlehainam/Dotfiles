@@ -15,7 +15,6 @@ formatters_by_ft['*'] = function(bufnr)
 end
 
 require('conform').setup({
-  notify_on_error = false,
   format_on_save = function(bufnr)
     local tooling_format_on_save = project.get_tooling_format_on_save(bufnr)
     if tooling_format_on_save == false then
@@ -27,11 +26,14 @@ require('conform').setup({
       return nil
     end
 
-    -- C/C++ formatting stays opt-in through an explicit formatter.
-    local disable_filetypes = { c = true, cpp = true }
+    local filetype = vim.bo[bufnr].filetype
+    -- C/C++ and shell formatting stay opt-in through an explicit formatter.
+    local disable_filetypes = { c = true, cpp = true, sh = true, bash = true }
+    -- csharpier and blade-formatter often need more than half a second to start.
+    local slow_filetypes = { cs = true, blade = true }
     return {
-      timeout_ms = 500,
-      lsp_format = disable_filetypes[vim.bo[bufnr].filetype] and 'never' or 'fallback',
+      timeout_ms = slow_filetypes[filetype] and 3000 or 500,
+      lsp_format = disable_filetypes[filetype] and 'never' or 'fallback',
     }
   end,
   formatters_by_ft = formatters_by_ft,

@@ -23,6 +23,10 @@ After editing the bootstrap hook in your active source checkout, run `chezmoi in
 - [WezTerm shortcuts](home/dot_config/wezterm/README.md) and [tmux pane navigation](home/.shared-configs/nvim/doc/smart-splits.md)
 - [Neovim checks](home/.shared-configs/nvim/tests/README.md)
 
+With eza installed, Bash, Zsh, PowerShell and Nushell use `ll` for a long listing and `lt` for a two-level tree. Use `llg` or `ltg` to include Git status. This keeps everyday listings fast in large repositories.
+
+In PowerShell, `ls` accepts eza options and translates `-Force` and `-Recurse` to `--all` and `--recurse`. Use `ls '--' -Force` for a path named `-Force`. Use `Get-ChildItem` for other PowerShell parameters or file objects.
+
 The repository’s TypeScript tools require Bun and pnpm. From the repository root, run `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test`.
 
 Bun discovers tests under `scripts/` in the current checkout. Keep new tooling tests there. To run one file, use `bun test ./scripts/worktree-dev.test.ts`. To test another worktree, run the checks from its root.

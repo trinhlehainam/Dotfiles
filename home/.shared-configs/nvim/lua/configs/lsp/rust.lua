@@ -7,7 +7,7 @@ return {
   debug_tools = { 'codelldb' },
   on_ready = function(bufnr)
     if vim.api.nvim_buf_get_name(bufnr) ~= '' then
-      require('rustaceanvim.lsp').start(bufnr)
+      require('features.rust_workspace').start(bufnr)
     end
   end,
   neotest = function()

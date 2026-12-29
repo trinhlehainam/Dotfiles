@@ -467,6 +467,50 @@ end
     )
   end)
 
+  it('uses a new nested project on the first write that loads Conform', function()
+    local conform = vim.env.CONFORM_DIR or vim.fn.stdpath('data') .. '/lazy/conform.nvim'
+    local specs = ([[
+{
+  { dir = %q, lazy = false },
+  vim.tbl_extend('force', require('plugins.conform'), {
+    dir = %q,
+    config = function()
+      require('plugins.conform').config()
+      require('conform').format = function()
+        vim.api.nvim_set_current_line('formatted')
+      end
+    end,
+  }),
+}
+]]):format(vim.g.project_settings_test_codesettings_dir, vim.fs.abspath(conform))
+    boot(
+      false,
+      specs,
+      [[
+  vim.fn.mkdir('pkg')
+  vim.fn.writefile({ 'original' }, 'pkg/demo.lua')
+  vim.cmd.edit('pkg/demo.lua')
+  -- Keep the root alive through plugin loading, even on a slow CI worker.
+  local clock, now = vim.uv.hrtime, vim.uv.hrtime()
+  vim.uv.hrtime = function() return now end
+  local json = require('configs.project.json')
+  json.forget_roots()
+  assert(json.find_root(0) == vim.fs.normalize(vim.uv.cwd()), 'expected the outer project')
+  assert(not package.loaded.conform, 'Conform should still be lazy')
+  vim.fn.mkdir('pkg/.nvim')
+  vim.fn.writefile({ '{"defaults":{"format_on_save":false}}' }, 'pkg/.nvim/tooling.json')
+  vim.cmd('silent write')
+  vim.uv.hrtime = clock
+  assert(package.loaded.conform, 'the first write must load Conform')
+  assert(vim.fn.readfile('pkg/demo.lua')[1] == 'original', 'outer project formatted the file')
+  vim.cmd.edit('other.lua')
+  vim.api.nvim_set_current_line('original')
+  vim.cmd('silent write')
+  assert(vim.fn.readfile('other.lua')[1] == 'formatted', 'outer project should format')
+]]
+    )
+  end)
+
   it('skips project bootstrap in vscode sessions without codesettings', function()
     boot(
       true,

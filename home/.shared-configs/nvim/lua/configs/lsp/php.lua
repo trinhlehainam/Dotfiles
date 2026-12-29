@@ -2,7 +2,7 @@
 return {
   filetypes = { 'php', 'blade' },
   server_tools = { intelephense = { 'intelephense' } },
-  parsers = { 'php' },
+  parsers = { 'php', 'blade' },
   tools = { 'intelephense', 'blade-formatter', 'php-cs-fixer', 'phpstan', 'phpcs' },
   servers = {
     intelephense = vim.tbl_extend('force', require('features.intelephense'), {

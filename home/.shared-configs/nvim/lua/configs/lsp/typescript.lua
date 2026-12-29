@@ -24,8 +24,18 @@ return {
     vue_ls = {},
     vtsls = {
       filetypes = { 'typescript', 'javascript', 'javascriptreact', 'typescriptreact', 'vue' },
+      on_attach = function(client, bufnr)
+        vim.api.nvim_buf_create_user_command(bufnr, 'TypeScriptVersion', function()
+          client:exec_cmd({
+            command = 'typescript.selectTypeScriptVersion',
+            title = 'Select TypeScript version',
+          }, { bufnr = bufnr })
+        end, { desc = 'Choose bundled or workspace TypeScript for this client' })
+      end,
       settings = {
         vtsls = {
+          -- The first configuration is sent before on_init. A local SDK runs project code.
+          autoUseWorkspaceTsdk = false,
           tsserver = {
             globalPlugins = {
               {
@@ -36,6 +46,8 @@ return {
                 ),
                 languages = { 'vue' },
                 configNamespace = 'typescript',
+                -- Keep Vue support when the user selects a workspace SDK.
+                enableForWorkspaceTypeScriptVersions = true,
               },
             },
           },
