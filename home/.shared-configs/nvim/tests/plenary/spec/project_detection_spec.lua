@@ -398,6 +398,36 @@ describe('project root changes during a session', function()
     assert.equals(5, vim.bo[lua_buf].shiftwidth)
   end)
 
+  it('sees a new nested project when creating a file in a cached directory', function()
+    local src = h.join(base, 'src')
+    add_project(base, 'python', 3)
+    assert.equals(base, find(file))
+
+    add_project(src, 'php', 5)
+    local detected = {}
+    local listener = vim.api.nvim_create_autocmd('FileType', {
+      callback = function(args)
+        table.insert(detected, args.match)
+      end,
+    })
+    local buf = h.edit(h.join(src, 'new.sample'))
+    vim.api.nvim_del_autocmd(listener)
+    -- A transient wrong FileType can already have started a language server.
+    assert.same({ 'php' }, detected)
+    assert.equals('php', vim.bo[buf].filetype)
+  end)
+
+  it('sees a new nested project when renaming a buffer in the same directory', function()
+    local src = h.join(base, 'src')
+    add_project(base, 'python', 3)
+    local buf = h.edit(h.join(src, 'old.sample'))
+    assert.equals('python', vim.bo[buf].filetype)
+
+    add_project(src, 'php', 5)
+    vim.api.nvim_buf_set_name(buf, h.join(src, 'new.sample'))
+    assert.equals('php', vim.bo[buf].filetype)
+  end)
+
   it('applies a new nested project on the next save', function()
     local pkg = h.join(base, 'pkg')
     add_project(base, 'python', 3)

@@ -10,6 +10,8 @@ Copy the examples you need into your project. Review unfamiliar repositories bef
 
 Editor and tooling settings come from the nearest parent with `.git`, `.jj`, `.nvim` or `.vscode`. A nested project uses its own settings. Editor settings accept JSONC. Use standard JSON for the tooling and debug examples.
 
+Neovim reuses the project root for up to one second and checks again when you open, create, rename or save a file. Run `:ProjectSettingsReload` to refresh all open buffers immediately.
+
 In `files.associations`, patterns without a slash match the filename. Patterns with a slash match the project-relative path. Matching is case-sensitive. Exact filenames take precedence over globs, followed by simple extension patterns.
 
 Use Neovim filetype names in editor blocks, such as `[php]`. Check a buffer with `:set filetype?`. A single-language block overrides a shared block such as `[html][php]` for that language. For a compound filetype such as `html.php`, settings apply in order from `html` to `php` to `html.php`.

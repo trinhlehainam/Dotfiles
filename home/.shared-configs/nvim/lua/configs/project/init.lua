@@ -46,9 +46,10 @@ function M.setup()
 
   create_reload_command()
   local group = vim.api.nvim_create_augroup('project-settings', { clear = true })
-  -- Settings applied to a buffer outlast the root cache, so look roots up afresh
-  -- for every read and write, including reloads after external edits.
-  vim.api.nvim_create_autocmd({ 'BufReadPre', 'BufWritePre' }, {
+  -- Buffer settings outlast the cache. BufNew runs before Neovim's own
+  -- BufNewFile detector. BufNewFile also covers buffers created ahead of time.
+  local refresh_events = { 'BufNew', 'BufReadPre', 'BufNewFile', 'BufFilePost', 'BufWritePre' }
+  vim.api.nvim_create_autocmd(refresh_events, {
     group = group,
     callback = project_json.forget_roots,
   })
