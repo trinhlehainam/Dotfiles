@@ -66,6 +66,30 @@ return {
           hidden = true, -- search in hidden files
           exclude = { '.git' }, -- exclude .git directory
         },
+        --- @doc: https://github.com/folke/snacks.nvim/blob/main/docs/picker.md#git_branches
+        git_branches = {
+          -- Snacks puts git.args before the subcommand, but --max-count must
+          -- follow "log". The pinned git_log calls cmd synchronously, so wrap
+          -- just that call and keep Snacks' own formatting and revision selection.
+          preview = function(ctx)
+            local previewers = require('snacks.picker.preview')
+            local run = previewers.cmd
+            previewers.cmd = function(cmd, ...)
+              for index, arg in ipairs(cmd) do
+                if arg == 'log' then
+                  table.insert(cmd, index + 1, '--max-count=200')
+                  break
+                end
+              end
+              return run(cmd, ...)
+            end
+            local ok, err = pcall(previewers.git_log, ctx)
+            previewers.cmd = run
+            if not ok then
+              error(err, 0)
+            end
+          end,
+        },
       },
 
       -- Icons (requires nerd font)
@@ -230,7 +254,7 @@ return {
       function()
         Snacks.picker.git_branches()
       end,
-      desc = '[G]it [B]ranches',
+      desc = '[G]it [B]ranches (preview latest 200 commits)',
     },
     {
       '<leader>gl',
