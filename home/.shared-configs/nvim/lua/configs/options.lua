@@ -26,6 +26,35 @@ vim.o.breakindent = true
 
 vim.o.undofile = true
 
+-- Hashing a large log on every open and save can take seconds. Scope the
+-- exception to logs already over 10 MiB at open. :setlocal undofile opts back in.
+vim.api.nvim_create_autocmd('BufReadPre', {
+  group = vim.api.nvim_create_augroup('dotfiles-undofile-limit', { clear = true }),
+  pattern = '*.log',
+  callback = function(args)
+    local buf = args.buf
+    if not vim.bo[buf].undofile or vim.b[buf].undofile_excluded then
+      return
+    end
+    if vim.fn.getfsize(args.match) <= 10 * 1024 * 1024 then
+      return
+    end
+
+    -- Even disabling 'undofile' can load history matching the empty buffer
+    -- before the read. Keep it from picking up undo entries for unrelated text.
+    local undodir = vim.go.undodir
+    vim.go.undodir = ''
+    local ok, err = pcall(function()
+      vim.bo[buf].undofile = false
+    end)
+    vim.go.undodir = undodir
+    if not ok then
+      error(err, 0)
+    end
+    vim.b[buf].undofile_excluded = true
+  end,
+})
+
 -- Pick up agent edits when returning to an unmodified file. Keep local edits intact.
 vim.o.autoread = true
 vim.api.nvim_create_autocmd({ 'FocusGained', 'BufEnter' }, {
