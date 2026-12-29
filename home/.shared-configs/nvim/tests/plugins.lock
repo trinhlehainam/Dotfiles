@@ -17,6 +17,7 @@ mfussenegger/nvim-dap cfa2d58f4537aca6ca83e2de1a0d9f1491121264
 nvim-neotest/nvim-nio edcc181a875301dd21840189aa2f2f9ad69fc172
 smart-splits-nvim/smart-splits.nvim 5fd4fe53c2df2009e689f61511e3c474a9eccbaf
 smart-splits-nvim/backend-tmux 9e9e6aa9b3eb7a8d3896a993611622ac97abff52
+adalessa/laravel.nvim a50d0e9e846841a8c24dc517a66286031ec5ac90
 smart-splits-nvim/backend-wezterm ae840db696791f638c190c3e0534d2ddfcd5e6a7
 jay-babu/mason-nvim-dap.nvim 9a10e096703966335bd5c46c8c875d5b0690dade
 mason-org/mason.nvim 2a6940af80375532e5e9e7c1f2fc6319a1b7a69d
