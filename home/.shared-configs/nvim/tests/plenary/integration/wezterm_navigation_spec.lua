@@ -4,8 +4,10 @@ describe('WezTerm navigation routing', function()
   local module_names = { 'wezterm', 'utils.pane' }
   local original_modules
   local navigation
+  local process_lookups
 
   before_each(function()
+    process_lookups = 0
     original_modules = {}
     for _, name in ipairs(module_names) do
       original_modules[name] = package.loaded[name]
@@ -40,6 +42,7 @@ describe('WezTerm navigation routing', function()
     local action
     local current_pane = {
       get_foreground_process_name = function()
+        process_lookups = process_lookups + 1
         return process
       end,
       get_user_vars = function()
@@ -91,6 +94,7 @@ describe('WezTerm navigation routing', function()
         { SendKey = { key = operation.key, mods = operation.mods } },
         route(binding, {}, 1)
       )
+      assert.equals(0, process_lookups, 'a single pane must not look up its process')
     end)
 
     for _, scenario in ipairs({

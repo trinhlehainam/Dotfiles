@@ -76,12 +76,35 @@ export CLICOLOR=1
 export LS_COLORS='no=00:fi=00:di=00;34:ln=01;36:pi=40;33:so=01;35:do=01;35:bd=40;33;01:cd=40;33;01:or=40;31;01:ex=01;32:*.tar=01;31:*.tgz=01;31:*.arj=01;31:*.taz=01;31:*.lzh=01;31:*.zip=01;31:*.z=01;31:*.Z=01;31:*.gz=01;31:*.bz2=01;31:*.deb=01;31:*.rpm=01;31:*.jar=01;31:*.jpg=01;35:*.jpeg=01;35:*.gif=01;35:*.bmp=01;35:*.pbm=01;35:*.pgm=01;35:*.ppm=01;35:*.tga=01;35:*.xbm=01;35:*.xpm=01;35:*.tif=01;35:*.tiff=01;35:*.png=01;35:*.mov=01;35:*.mpg=01;35:*.mpeg=01;35:*.avi=01;35:*.fli=01;35:*.gl=01;35:*.dl=01;35:*.xcf=01;35:*.xwd=01;35:*.ogg=01;35:*.mp3=01;35:*.wav=01;35:*.xml=00;31:'
 
 # Native completions and runtime initialization follow compinit.
+# fnm, uv and uvx generate their completions on the first Tab, not at startup.
+# The generated code replaces the placeholder _fnm, _uv or _uvx.
+function _dotfiles_load_completion {
+  local placeholder=$functions[_$1] script
+  # uv refuses to run inside a project whose uv.toml it rejects.
+  script=$(
+    # Resolve explicit config paths before leaving the project, only in the generator.
+    if [[ $1 == (uv|uvx) && -n ${UV_CONFIG_FILE-} && $UV_CONFIG_FILE != /* ]]; then
+      export UV_CONFIG_FILE="$PWD/$UV_CONFIG_FILE"
+    fi
+    builtin cd -q / && command "$@" 2>/dev/null
+  ) || return
+  eval "$script"
+  # Without a replacement, calling the placeholder again would recurse.
+  [[ $functions[_$1] != "$placeholder" ]]
+}
 if (( $+commands[fnm] )); then
   eval "$(fnm env --shell zsh)"
-  eval "$(fnm completions --shell zsh)"
+  function _fnm { _dotfiles_load_completion fnm completions --shell zsh && _fnm "$@"; }
+  compdef _fnm fnm
 fi
-(( $+commands[uv] )) && eval "$(uv generate-shell-completion zsh)"
-(( $+commands[uvx] )) && eval "$(uvx --generate-shell-completion zsh)"
+if (( $+commands[uv] )); then
+  function _uv { _dotfiles_load_completion uv generate-shell-completion zsh && _uv "$@"; }
+  compdef _uv uv
+fi
+if (( $+commands[uvx] )); then
+  function _uvx { _dotfiles_load_completion uvx --generate-shell-completion zsh && _uvx "$@"; }
+  compdef _uvx uvx
+fi
 (( $+commands[rbenv] )) && eval "$(rbenv init - --no-rehash zsh)"
 (( $+commands[delta] )) && export DELTA_FEATURES=+side-by-side
 
@@ -137,20 +160,14 @@ fi
 
 # Preserve WezTerm's tmux marker, including remote/nested shells.
 # https://wezterm.org/recipes/passing-data.html
-function __wezterm_set_user_var {
-  (( $+commands[base64] )) || return 0
-  local encoded
-  encoded=$(printf '%s' "$2" | command 'base64')
-  encoded=${encoded//$'\n'/}
+# The only nonempty value is "true", encoded as dHJ1ZQ== in dot_tmux.conf.
+function __wezterm_update_tmux {
   if [[ -z ${TMUX:-} ]]; then
-    printf '\033]1337;SetUserVar=%s=%s\007' "$1" "$encoded"
+    printf '\033]1337;SetUserVar=IS_TMUX=\007'
   else
-    printf '\033Ptmux;\033\033]1337;SetUserVar=%s=%s\007\033\\' "$1" "$encoded"
+    printf '\033Ptmux;\033\033]1337;SetUserVar=IS_TMUX=dHJ1ZQ==\007\033\\'
   fi
   return 0
-}
-function __wezterm_update_tmux {
-  __wezterm_set_user_var IS_TMUX "${TMUX:+true}"
 }
 __wezterm_update_tmux
 add-zsh-hook precmd __wezterm_update_tmux

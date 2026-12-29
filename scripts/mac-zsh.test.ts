@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { beforeAll, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const zsh = process.env.ZSH_TEST_BIN || Bun.which("zsh");
 const source = resolve(import.meta.dir, "../home");
+let completionDump: Uint8Array | undefined;
 
 /** Builds an isolated HOME with Zsh dotfiles, a stub-tool PATH, and shell helpers. */
 function fixture() {
@@ -12,6 +13,7 @@ function fixture() {
   const home = join(root, "home");
   const bin = join(root, "brew prefix/bin");
   mkdirSync(home);
+  if (completionDump) writeFileSync(join(home, ".zcompdump"), completionDump);
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(root, "tmp"));
   for (const name of ["zprofile", "zshrc", "zsh_aliases"]) {
@@ -54,6 +56,18 @@ function fixture() {
     close() { rmSync(root, { recursive: true, force: true }); },
   };
 }
+
+// Pay for one cold compinit per suite. Each test gets its own writable copy
+// and still runs the real compinit, including its completion-file checks.
+beforeAll(() => {
+  if (!zsh) return;
+  const f = fixture();
+  try {
+    expect(f.run("(( $+functions[compdef] ))").code).toBe(0);
+    const dump = join(f.home, ".zcompdump");
+    if (existsSync(dump)) completionDump = readFileSync(dump);
+  } finally { f.close(); }
+});
 
 test.skipIf(!zsh)("zsh starts with optional tools absent and uses Mac aliases", () => {
   const f = fixture();
@@ -199,17 +213,18 @@ test.skipIf(!zsh)("optional integrations use native zsh and Atuin retains insert
     f.command("eza", ":");
     f.command("bat", ":");
     f.command("starship", 'test "$*" = "init zsh" || exit 1; printf "%s\\n" "PROMPT=starship"');
-    const result = f.run('bindkey -M viins ^R; print -r -- "$FZF_DEFAULT_COMMAND|$DELTA_FEATURES|$PROMPT|$aliases[lt]|$aliases[cat]"');
+    const result = f.run('bindkey -M viins ^R; print -r -- "$FZF_DEFAULT_COMMAND|$DELTA_FEATURES|$PROMPT|$aliases[ll]|$aliases[l]|$aliases[lt]|$aliases[llg]|$aliases[ltg]|$aliases[cat]"');
     expect(result.output).toContain('"^R" up-line-or-history');
-    expect(result.output).toContain("fd . --hidden --exclude .git|+side-by-side|starship|eza -alF --tree --level=2 --git --icons|bat --paging=never");
+    expect(result.output).toContain("fd . --hidden --exclude .git|+side-by-side|starship|eza -alF --icons --group-directories-first|eza -F --icons=auto|eza -alF --tree --level=2 --icons=auto|eza -alF --icons --group-directories-first --git|eza -alF --tree --level=2 --git --icons=auto|bat --paging=never");
     const vscode = f.run('print -r -- $PROMPT', false, { TERM_PROGRAM: "vscode" });
     expect(vscode.output).toContain("%1v");
   } finally { f.close(); }
 });
 
-test.skipIf(!zsh)("WezTerm marker keeps direct and tmux escape sequences", () => {
+test.skipIf(!zsh)("WezTerm marker keeps direct and tmux escape sequences without a subprocess", () => {
   const f = fixture();
   try {
+    f.command("base64", 'echo "unexpected base64 process" >&2; exit 1');
     expect(f.run(":").output).toBe("\x1b]1337;SetUserVar=IS_TMUX=\x07");
     expect(f.run(":", false, { TMUX: "/tmp/test,1,0" }).output)
       .toBe("\x1bPtmux;\x1b\x1b]1337;SetUserVar=IS_TMUX=dHJ1ZQ==\x07\x1b\\");
@@ -232,5 +247,70 @@ test.skipIf(!zsh)("alert passes prior status and quoted history text as notifica
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toContain(`<-><${message}><1>`);
     expect(result.stdout.toString()).toContain("display notification (item 1 of argv)");
+  } finally { f.close(); }
+});
+
+test.skipIf(!zsh)("fnm, uv and uvx completions are generated once, on first use", () => {
+  const f = fixture();
+  try {
+    const log = join(f.root, "completion calls");
+    for (const [name, args] of [["fnm", "completions --shell zsh"], ["uv", "generate-shell-completion zsh"], ["uvx", "--generate-shell-completion zsh"]]) {
+      f.command(name!, `test "$*" = "${args}" || exit 0
+        echo ${name} >> "$ZSH_TEST_LOG"
+        test -z "$ZSH_TEST_BROKEN" || exit 1
+        echo '_${name}() { print -r -- "${name}:$*"; }; compdef _${name} ${name}'`);
+    }
+    const overrides = { ZSH_TEST_LOG: log };
+    writeFileSync(log, "");
+    const registered = f.run('[[ $_comps[fnm] == _fnm && $_comps[uv] == _uv && $_comps[uvx] == _uvx ]]', false, overrides);
+    expect(registered.code).toBe(0);
+    expect(readFileSync(log, "utf8")).toBe("");
+    const used = f.run('for tool in fnm uv uvx; do _$tool "a b"; _$tool again; done', false, overrides);
+    expect(used.output).toContain("fnm:a b\nfnm:again\nuv:a b\nuv:again\nuvx:a b\nuvx:again\n");
+    expect(readFileSync(log, "utf8")).toBe("fnm\nuv\nuvx\n");
+    // A failing generator must neither recurse nor disable a later attempt.
+    const broken = f.run('_uv && exit 1; unset ZSH_TEST_BROKEN; _uv retry', false, { ...overrides, ZSH_TEST_BROKEN: "1" });
+    expect(broken.code).toBe(0);
+    expect(broken.output).toContain("uv:retry\n");
+  } finally { f.close(); }
+});
+
+test.skipIf(!zsh)("uv and uvx completion generators can read a relative UV_CONFIG_FILE", () => {
+  const f = fixture();
+  try {
+    const config = "project settings/uv.toml";
+    mkdirSync(join(f.home, "project settings"));
+    writeFileSync(join(f.home, config), "offline = true\n");
+    for (const name of ["uv", "uvx"]) {
+      f.command(name, `test "$PWD" = / || exit 1
+        test "$(cat "$UV_CONFIG_FILE")" = "offline = true" || exit 1
+        echo '_${name}() { print -r -- "${name} ready"; }; compdef _${name} ${name}'`);
+    }
+    const result = f.run('_uv && _uvx && print -r -- "$UV_CONFIG_FILE"', false, { UV_CONFIG_FILE: config });
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(`uv ready\nuvx ready\n${config}\n`);
+  } finally { f.close(); }
+});
+
+test.skipIf(!zsh)("Brew prefix is queried only when shellenv leaves it missing or stale", () => {
+  const f = fixture();
+  try {
+    const log = join(f.root, "brew calls");
+    f.command("brew", `echo "$1" >> "$ZSH_TEST_LOG"
+      case "$1" in
+        --prefix) printf '%s\\n' "$ZSH_TEST_BREW_PREFIX" ;;
+        shellenv) test -n "$ZSH_TEST_EMPTY" || printf 'export HOMEBREW_PREFIX="%s";\\n' "$ZSH_TEST_BREW_PREFIX" ;;
+      esac`);
+    const cases: [Record<string, string>, string][] = [
+      [{}, "shellenv\n"],
+      [{ ZSH_TEST_EMPTY: "1" }, "shellenv\n--prefix\n"],
+      [{ ZSH_TEST_EMPTY: "1", HOMEBREW_PREFIX: "/stale" }, "shellenv\n--prefix\n"],
+    ];
+    for (const [overrides, calls] of cases) {
+      writeFileSync(log, "");
+      const result = f.run('[[ $HOMEBREW_PREFIX == $ZSH_TEST_BREW_PREFIX ]]', true, { ...overrides, ZSH_TEST_LOG: log });
+      expect(result.code).toBe(0);
+      expect(readFileSync(log, "utf8")).toBe(calls);
+    }
   } finally { f.close(); }
 });

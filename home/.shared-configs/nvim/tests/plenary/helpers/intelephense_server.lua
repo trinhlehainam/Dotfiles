@@ -5,7 +5,7 @@ local Methods = vim.lsp.protocol.Methods
 return function(capabilities, respond)
   local sessions = {}
   local function transport(dispatchers, config)
-    local session = { requests = {}, root = config.root_dir, stopped = false }
+    local session = { requests = {}, cancelled = {}, root = config.root_dir, stopped = false }
     sessions[#sessions + 1] = session
     local request_id = 0
 
@@ -16,6 +16,13 @@ return function(capabilities, respond)
 
     function session.refresh_lenses()
       dispatchers.server_request(Methods.workspace_codeLens_refresh)
+    end
+
+    function session.progress(kind)
+      dispatchers.notification(Methods.dollar_progress, {
+        token = 'indexing',
+        value = { kind = kind, title = 'indexing' },
+      })
     end
 
     return {
@@ -40,14 +47,17 @@ return function(capabilities, respond)
           vim.schedule(reply)
         else
           session.requests[#session.requests + 1] =
-            { method = method, params = params, reply = reply }
+            { id = id, method = method, params = params, reply = reply }
           if respond and respond(method, params, reply) == false then
             return false
           end
         end
         return true, id
       end,
-      notify = function(method)
+      notify = function(method, params)
+        if method == Methods.dollar_cancelRequest then
+          session.cancelled[#session.cancelled + 1] = params.id
+        end
         if method == Methods.exit then
           exit()
         end

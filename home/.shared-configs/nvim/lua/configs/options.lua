@@ -83,6 +83,23 @@ vim.api.nvim_create_autocmd({ 'FocusGained', 'BufEnter' }, {
   end,
 })
 
+-- Neovim 0.13 sees external writes at once, and its reload prompt can take a key you are
+-- typing as "Load File". Keep unsaved edits; :write still asks before overwriting the file.
+vim.api.nvim_create_autocmd('FileChangedShell', {
+  group = vim.api.nvim_create_augroup('dotfiles-keep-local-edits', { clear = true }),
+  callback = function(args)
+    if vim.v.fcs_reason ~= 'conflict' then
+      vim.v.fcs_choice = 'ask'
+      return
+    end
+    vim.v.fcs_choice = ''
+    vim.notify(
+      ('%s changed on disk. Your unsaved edits were kept.'):format(vim.fs.basename(args.file)),
+      vim.log.levels.WARN
+    )
+  end,
+})
+
 -- Prefer UTF-8, but still detect Japanese legacy encodings when needed.
 -- Keep cp932/sjis before latin1 so Japanese bytes are not misdetected as latin1.
 vim.opt.fileencodings = { 'ucs-bom', 'utf-8', 'cp932', 'sjis', 'default', 'latin1' }
@@ -125,6 +142,8 @@ vim.api.nvim_create_autocmd('TextYankPost', {
   desc = 'Highlight when yanking (copying) text',
   group = vim.api.nvim_create_augroup('kickstart-highlight-yank', { clear = true }),
   callback = function()
-    vim.hl.on_yank()
+    -- hl_op replaces on_yank in Neovim 0.13.
+    local highlight = vim.hl.hl_op or vim.hl.on_yank
+    highlight()
   end,
 })

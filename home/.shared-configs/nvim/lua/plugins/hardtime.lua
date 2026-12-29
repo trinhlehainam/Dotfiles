@@ -10,7 +10,6 @@ return {
       'mason',
       'oil',
       'trouble',
-      ['dapui*'] = false, -- Enable Hardtime in filetype starting with dapui
       'gitsigns-blame',
     },
   },
