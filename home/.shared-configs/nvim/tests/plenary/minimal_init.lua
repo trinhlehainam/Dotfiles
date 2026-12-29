@@ -95,10 +95,21 @@ vim.api.nvim_create_user_command('DotfilesTest', function(opts)
     'cquit 1',
   }
   local failed = false
+  -- These specs repeatedly launch Git in disposable repositories.
+  local timeouts = {}
+  if vim.fn.has('win32') == 1 then
+    timeouts['diffview_write_spec.lua'] = 360000
+    timeouts['diffview_history_spec.lua'] = 360000
+    timeouts['diffview_source_spec.lua'] = 360000
+    timeouts['diffview_mixed_spec.lua'] = 360000
+    timeouts['diffview_order_spec.lua'] = 360000
+    timeouts['git_diffview_codelens_spec.lua'] = 90000
+  end
   for _, path in ipairs(paths) do
     io.stdout:write('Scheduling: ', path, '\n')
     io.stdout:flush()
-    local result = vim.system(command, { env = { SPEC = path } }):wait(50000)
+    local timeout = timeouts[vim.fs.basename(path)] or 50000
+    local result = vim.system(command, { env = { SPEC = path } }):wait(timeout)
     io.stdout:write(result.stdout)
     io.stdout:flush()
     if result.stderr ~= '' then

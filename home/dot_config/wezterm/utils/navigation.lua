@@ -50,7 +50,8 @@ local pane = require('utils.pane')
 local M = {}
 
 local function should_passthrough(win, current_pane)
-  return pane.is_nvim(current_pane) or pane.is_tmux(current_pane) or pane.pane_count(win) == 1
+  -- Check the pane count first: on Windows, is_tmux can walk the process tree on the GUI thread.
+  return pane.pane_count(win) == 1 or pane.is_nvim(current_pane) or pane.is_tmux(current_pane)
 end
 
 ---@alias NavigationDirection 'Left' | 'Right' | 'Up' | 'Down'

@@ -17,9 +17,12 @@ Add both `home/<wrapperRoot>` paths to `.gitignore`. Use `targetPrefix` paths in
 After editing the bootstrap hook in your active source checkout, run `chezmoi init` to regenerate your chezmoi configuration. To regenerate just the wrappers and removal manifest, run `pnpm run reconcile:configs` from the repository root. Preview the result with `chezmoi diff`. [Hook template](home/.chezmoi.toml.tmpl)
 
 - [macOS shell setup](docs/mac-zsh.md)
+- [Sharing checks across worktrees and agents](docs/verification.md)
 - [Neovim project settings](home/.shared-configs/nvim/doc/project-settings.md)
 - [Neovim tool installation and recovery](home/.shared-configs/nvim/doc/language-tooling.md)
 - [WezTerm shortcuts](home/dot_config/wezterm/README.md) and [tmux pane navigation](home/.shared-configs/nvim/doc/smart-splits.md)
 - [Neovim checks](home/.shared-configs/nvim/tests/README.md)
 
 The repository’s TypeScript tools require Bun and pnpm. From the repository root, run `pnpm install --frozen-lockfile`, `pnpm run typecheck` and `pnpm test`.
+
+Bun discovers tests under `scripts/` in the current checkout. Keep new tooling tests there. To run one file, use `bun test ./scripts/worktree-dev.test.ts`. To test another worktree, run the checks from its root.
