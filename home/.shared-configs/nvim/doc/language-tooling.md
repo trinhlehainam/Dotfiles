@@ -31,6 +31,8 @@ Tailwind's `suggestCanonicalClasses` hints are off because checking them delays 
 
 In a PHP buffer with Intelephense attached, run `:IntelephenseIndexWorkspace` to reindex that workspace. It requests a graceful stop, then starts a replacement that can initialize while the old client is shutting down. Use `:IntelephenseIndexWorkspace!` to also request a cache clear.
 
+Unused PHP symbol hints keep their previous counts while you type. Neovim checks visible buffers 100 ms after a save or after three seconds without edits. It waits for indexing to finish, or for 30 seconds without a progress report. If indexing finishes later, Neovim corrects those counts.
+
 If a PHP project stores other checkouts in a top-level `worktrees/` directory, Intelephense can index every copy. Add `worktrees/**` to `intelephense.files.exclude` in that project's `.vscode/settings.json` only if the parent workspace can ignore those files. This leaves `src/worktrees/` visible. Open a worktree as its own workspace to index it separately.
 
 If the project has no exclusion list, merge the [PHP worktree example](examples/php-worktrees.json) into its settings. A custom list replaces the [Intelephense 1.18.5 defaults](https://github.com/bmewburn/vscode-intelephense/blob/v1.18.5/package.json#L142-L160), so check for new defaults after upgrades. From a PHP buffer in the parent workspace, run `:ProjectSettingsReload` and `:IntelephenseIndexWorkspace`, then check that a workspace symbol search returns the intended copy.

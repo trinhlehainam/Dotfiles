@@ -349,7 +349,7 @@ describe('Intelephense unused reference diagnostics', function()
     end)
   end
 
-  it('does not reuse counts from before an edit that is saved at once', function()
+  it('ignores another provider finishing its lens request after a saved edit', function()
     attach_indexed()
     share({ lens(1, 'unused', '0 References') })
     assert_hint()
@@ -359,6 +359,14 @@ describe('Intelephense unused reference diagnostics', function()
     edit('unused();')
     save()
     -- The renderer waits longer after an edit and still holds the old lens here.
+    vim.api.nvim_exec_autocmds('LspRequest', {
+      buffer = bufnr,
+      data = {
+        client_id = client.id + 1,
+        request_id = 1,
+        request = { type = 'complete', method = lens_method, bufnr = bufnr },
+      },
+    })
     share({ lens(1, 'unused') })
     request(resolve_method, 'unused')(nil, lens(1, 'unused', '1 Reference'))
     wait_for_change(1)
@@ -445,18 +453,28 @@ describe('Intelephense unused reference diagnostics', function()
       return #session.requests > 0
     end)
     offset = 60000
-    local ok, err = pcall(share, { lens(1, 'unused', '0 References') })
+    local ok, err = pcall(function()
+      share({ lens(1, 'unused', '0 References') })
+      assert_hint()
+      save()
+      assert_no_request(300)
+    end)
     vim.uv.now = now
     assert.is_false(waited)
     assert.is_false(reported)
     assert.is_true(ok, err)
-    assert_hint()
+    session.progress('end')
+    share({ lens(1, 'unused', '1 Reference') })
+    assert.same({}, unused_diagnostics(bufnr))
   end)
 
   it('counts again when the first indexing ends after its time limit', function()
     attach()
     share({ lens(1, 'unused', '0 References') })
     assert_hint()
+    vim.api.nvim_exec_autocmds('BufWinEnter', { buffer = bufnr })
+    save()
+    assert_no_request(300)
     session.progress('begin')
     session.progress('end')
     share({ lens(1, 'unused', '1 Reference') })
