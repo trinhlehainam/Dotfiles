@@ -150,7 +150,7 @@ local function run(root, opts, staged)
     init,
   }
   vim.list_extend(command, opts.files or {})
-  local timeout = 10000
+  local timeout = opts.timeout_ms or 10000
   if staged then
     -- On Windows the revision checks alone can use most of the first 30 seconds.
     timeout = vim.fn.has('win32') == 1 and 60000 or 30000

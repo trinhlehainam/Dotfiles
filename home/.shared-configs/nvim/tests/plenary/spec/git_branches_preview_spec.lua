@@ -6,6 +6,8 @@ describe('git branches preview', function()
     local plugin = vim.env.SNACKS_DIR or (vim.fn.stdpath('data') .. '/lazy/snacks.nvim')
     local snacks_dir = assert(vim.uv.fs_realpath(plugin), 'snacks.nvim missing; set SNACKS_DIR')
     child.run({
+      -- On Windows the first picker alone can take over 10 s to start.
+      timeout_ms = vim.fn.has('win32') == 1 and 40000 or 20000,
       init = ('local root, snacks_dir = %q, %q\n'):format(root, snacks_dir)
         .. [=[
 local spec = dofile(root .. '/lua/plugins/snacks.lua')
